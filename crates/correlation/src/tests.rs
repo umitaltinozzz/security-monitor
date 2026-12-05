@@ -38,6 +38,7 @@ fn component() -> Component {
         name: "fixture-lib".to_owned(),
         version: Some("1.0.2".to_owned()),
         source_type: "lockfile".to_owned(),
+        dependency_scope: "unknown".to_owned(),
         created_at: timestamp(20),
     }
 }
@@ -105,6 +106,7 @@ fn unknown_rubygems_platform_suffix_is_not_ordered_as_a_semver_prerelease() {
             name: "rack".to_owned(),
             version: Some("2.1.0-arm64-linux".to_owned()),
             source_type: "lockfile".to_owned(),
+            dependency_scope: "unknown".to_owned(),
             evidence_paths: vec!["Gemfile.lock".to_owned()],
         }],
         project_roots: vec!["fixture".to_owned()],
@@ -267,7 +269,7 @@ fn package_url_version_mismatch_needs_review() {
 }
 
 #[test]
-fn fingerprint_normalizes_relative_path_and_changes_for_a_new_location() {
+fn fingerprint_is_stable_across_evidence_paths() {
     let component = component();
     let instance = instance_with_evidence(Vec::new());
     let slash = ComponentEvidence {
@@ -306,7 +308,41 @@ fn fingerprint_normalizes_relative_path_and_changes_for_a_new_location() {
         evidence: Some(&other_path),
     })
     .expect("fingerprint succeeds");
-    assert_ne!(first_fingerprint, other_fingerprint);
+    assert_eq!(first_fingerprint, other_fingerprint);
+}
+
+#[test]
+fn duplicate_advisories_and_multiple_lockfiles_keep_all_evidence() {
+    let mut advisories = fixture_advisories();
+    let mut duplicate = advisories[0].clone();
+    duplicate.canonical_id = "GHSA-duplicate-test".to_owned();
+    duplicate.title = "Duplicate Advisory: original".to_owned();
+    duplicate.aliases = vec![advisories[0].canonical_id.clone()];
+    duplicate.severity = Some(Severity::Critical);
+    advisories.push(duplicate);
+    let input = CorrelationComponent {
+        component: component(),
+        instance: instance_with_evidence(vec![
+            ComponentEvidence {
+                evidence_type: "lockfile".to_owned(),
+                file_path_redacted: Some("bun.lock".to_owned()),
+                reference: None,
+            },
+            ComponentEvidence {
+                evidence_type: "lockfile".to_owned(),
+                file_path_redacted: Some("apps/api/bun.lock".to_owned()),
+                reference: None,
+            },
+        ]),
+        scope_verification: ScopeVerification::Verified,
+        inventory_freshness: InventoryFreshness::Current,
+        priority: PriorityContext::default(),
+    };
+    let results = correlate(&advisories, &[input], timestamp(24)).expect("correlation succeeds");
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].finding.id, results[1].finding.id);
+    assert_eq!(results[0].finding.severity, Severity::Critical);
+    assert_ne!(results[0].evidence.id, results[1].evidence.id);
 }
 
 #[test]

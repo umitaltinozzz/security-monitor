@@ -36,7 +36,7 @@ pub(super) fn json_report(snapshot: &ReportSnapshot) -> Value {
         "components":snapshot.instances.iter().filter_map(|instance| {
             let component = component_by_id.get(instance.component_id.as_str())?;
             Some(json!({"purl":component.purl,"name":component.name,"version":component.version,
-                "ecosystem":component.ecosystem,"evidence":instance.evidence.iter().map(|item| json!({
+                "ecosystem":component.ecosystem,"dependency_scope":component.dependency_scope,"evidence":instance.evidence.iter().map(|item| json!({
                     "type":item.evidence_type,"path":item.file_path_redacted.as_deref().and_then(relative_evidence_path)
                 })).collect::<Vec<_>>() }))
         }).collect::<Vec<_>>(),
@@ -45,8 +45,13 @@ pub(super) fn json_report(snapshot: &ReportSnapshot) -> Value {
             let component = component_by_id.get(instance.component_id.as_str())?;
             let advisory = advisory_by_id.get(finding.advisory_id.as_str());
             Some(json!({"id":finding.id,"advisory_id":finding.advisory_id,
+                "advisory_ids":advisory.map_or_else(|| vec![finding.advisory_id.clone()], |item| {
+                    let mut ids = vec![item.canonical_id.clone()];
+                    ids.extend(item.aliases.iter().cloned());
+                    ids.sort(); ids.dedup(); ids
+                }),
                 "title":advisory.map_or(finding.advisory_id.as_str(), |item| item.title.as_str()),
-                "component":{"purl":component.purl,"name":component.name,"version":component.version},
+                "component":{"purl":component.purl,"name":component.name,"version":component.version,"dependency_scope":component.dependency_scope},
                 "severity":finding.severity,"status":finding.status,"repo_status":finding.repo_status,
                 "production_status":finding.production_status,"priority_score":finding.priority_score,
                 "priority_reasons":finding.priority_reasons,

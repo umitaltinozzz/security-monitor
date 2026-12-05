@@ -227,7 +227,13 @@ pub struct Component {
     pub name: String,
     pub version: Option<String>,
     pub source_type: String,
+    #[serde(default = "unknown_dependency_scope")]
+    pub dependency_scope: String,
     pub created_at: DateTime<Utc>,
+}
+
+fn unknown_dependency_scope() -> String {
+    "unknown".to_owned()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]

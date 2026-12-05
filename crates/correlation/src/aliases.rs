@@ -201,10 +201,11 @@ fn preferred_id(left: &str) -> u8 {
 }
 
 fn choose_text(left: &str, right: &str) -> Option<String> {
-    choose_optional_text(
-        (!left.trim().is_empty()).then_some(left),
-        (!right.trim().is_empty()).then_some(right),
-    )
+    [left, right]
+        .into_iter()
+        .filter(|text| !text.trim().is_empty())
+        .min_by_key(|text| (text.starts_with("Duplicate Advisory:"), *text))
+        .map(str::to_owned)
 }
 
 fn choose_optional_text(left: Option<&str>, right: Option<&str>) -> Option<String> {

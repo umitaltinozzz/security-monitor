@@ -121,11 +121,17 @@ impl Database {
 
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         for component in components {
-            let existing = sqlx::query_scalar::<_, i64>("SELECT 1 FROM components WHERE id = ?1")
-                .bind(&component.id)
-                .fetch_optional(&mut *transaction)
-                .await?;
-            if existing.is_none() {
+            let existing =
+                sqlx::query_scalar::<_, String>("SELECT record_json FROM components WHERE id = ?1")
+                    .bind(&component.id)
+                    .fetch_optional(&mut *transaction)
+                    .await?;
+            if let Some(existing_json) = existing {
+                let existing: Component = decode_record(existing_json)?;
+                let mut updated = component.clone();
+                updated.created_at = existing.created_at;
+                update_in_transaction(&mut transaction, &updated).await?;
+            } else {
                 insert_in_transaction(&mut transaction, component).await?;
             }
         }

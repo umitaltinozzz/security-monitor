@@ -109,6 +109,7 @@ pub(super) fn evaluate_os_packages(
                 name: package.name.clone(),
                 version: package.version.clone(),
                 source_type: "agent_os_package".to_owned(),
+                dependency_scope: "unknown".to_owned(),
                 evidence_paths: Vec::new(),
             });
         }

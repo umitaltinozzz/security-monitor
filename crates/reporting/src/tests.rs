@@ -52,6 +52,7 @@ fn fixture_snapshot() -> ReportSnapshot {
         name: fixture.component_name.clone(),
         version: Some(fixture.version.clone()),
         source_type: "package-lock".into(),
+        dependency_scope: "unknown".to_owned(),
         created_at: timestamp,
     };
     let instance = ComponentInstance {

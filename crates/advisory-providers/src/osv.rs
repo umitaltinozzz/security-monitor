@@ -53,6 +53,7 @@ pub struct OsvDatabaseUpdater {
 #[derive(Debug, Clone)]
 pub struct OsvDatabase {
     by_package: HashMap<(String, String), Vec<Advisory>>,
+    withdrawn_ids: HashSet<String>,
     status: OsvUpdateStatus,
 }
 
@@ -61,6 +62,9 @@ struct OsvVulnerability {
     id: String,
     #[serde(default)]
     aliases: Vec<String>,
+    #[serde(default)]
+    related: Vec<String>,
+    withdrawn: Option<String>,
     summary: Option<String>,
     details: Option<String>,
     #[serde(default)]
@@ -331,6 +335,7 @@ impl OsvDatabase {
         });
         let mut database = Self {
             by_package: HashMap::new(),
+            withdrawn_ids: HashSet::new(),
             status,
         };
         let archive_path = canonical_dir.join(OSV_ARCHIVE_FILENAME);
@@ -374,6 +379,10 @@ impl OsvDatabase {
     pub fn package_count(&self) -> usize {
         self.by_package.len()
     }
+
+    pub fn withdrawn_ids(&self) -> &HashSet<String> {
+        &self.withdrawn_ids
+    }
 }
 
 pub fn ecosystem_slug(ecosystem: &str) -> Option<&'static str> {
@@ -411,6 +420,9 @@ pub fn ecosystem_slug(ecosystem: &str) -> Option<&'static str> {
 
 pub(super) fn parse_osv_advisory(bytes: &[u8]) -> Result<Advisory, ProviderError> {
     let record: OsvVulnerability = serde_json::from_slice(bytes)?;
+    if record.withdrawn.is_some() {
+        return Err(ProviderError::InvalidData);
+    }
     if record.id.is_empty()
         || record.id.len() > 256
         || !record
@@ -421,6 +433,13 @@ pub(super) fn parse_osv_advisory(bytes: &[u8]) -> Result<Advisory, ProviderError
         return Err(ProviderError::InvalidData);
     }
     let mut aliases = record.aliases;
+    if record
+        .summary
+        .as_deref()
+        .is_some_and(|title| title.starts_with("Duplicate Advisory:"))
+    {
+        aliases.extend(record.related);
+    }
     let mut affected_ranges = Vec::new();
     let mut fixed_versions = Vec::new();
     for affected in record.affected {
@@ -536,6 +555,14 @@ pub(super) fn parse_osv_advisory(bytes: &[u8]) -> Result<Advisory, ProviderError
 }
 
 fn index_advisory_bytes(database: &mut OsvDatabase, bytes: &[u8]) {
+    if let Ok(value) = serde_json::from_slice::<Value>(bytes)
+        && value.get("withdrawn").is_some_and(|value| !value.is_null())
+    {
+        if let Some(id) = value.get("id").and_then(Value::as_str) {
+            database.withdrawn_ids.insert(id.to_owned());
+        }
+        return;
+    }
     let Ok(advisory) = parse_osv_advisory(bytes) else {
         database.status.stale = true;
         database.status.error = Some("corrupt_advisory_entry_skipped".to_owned());
@@ -884,4 +911,37 @@ fn retry_delay_seconds(error: &ProviderError, consecutive_failures: u32) -> u64 
     60_u64
         .saturating_mul(2_u64.saturating_pow(consecutive_failures.saturating_sub(1).min(10)))
         .min(MAX_RETRY_DELAY_SECONDS)
+}
+
+#[cfg(test)]
+mod noise_tests {
+    use super::*;
+
+    #[test]
+    fn withdrawn_fixture_is_skipped_without_marking_cache_corrupt() {
+        let fixture =
+            include_bytes!("../../../tests/fixtures/advisory-noise/GHSA-withdrawn-fixture.json");
+        assert!(parse_osv_advisory(fixture).is_err());
+        let mut database = OsvDatabase {
+            by_package: HashMap::new(),
+            withdrawn_ids: HashSet::new(),
+            status: OsvUpdateStatus::default(),
+        };
+        index_advisory_bytes(&mut database, fixture);
+        assert!(database.query("npm", "example").is_empty());
+        assert!(database.withdrawn_ids().contains("GHSA-withdrawn-fixture"));
+        assert!(!database.status.stale);
+    }
+
+    #[test]
+    fn duplicate_fixture_links_to_original_record() {
+        let fixture =
+            include_bytes!("../../../tests/fixtures/advisory-noise/GHSA-duplicate-fixture.json");
+        let duplicate = parse_osv_advisory(fixture).expect("duplicate fixture parses");
+        assert!(
+            duplicate
+                .aliases
+                .contains(&"GHSA-original-fixture".to_owned())
+        );
+    }
 }
