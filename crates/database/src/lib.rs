@@ -10,7 +10,7 @@ use security_monitor_core::{
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use sqlx::{
-    Row, Sqlite, SqlitePool, Transaction,
+    AssertSqlSafe, Row, Sqlite, SqlitePool, Transaction,
     migrate::Migrator,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
@@ -335,7 +335,7 @@ impl Database {
             columns.join(", "),
             values.join(", ")
         );
-        sqlx::query(&sql)
+        sqlx::query(AssertSqlSafe(sql))
             .bind(json)
             .execute(&mut *transaction)
             .await?;
@@ -449,7 +449,10 @@ impl<T: Entity> Repository<T> {
             columns.join(", "),
             values.join(", ")
         );
-        sqlx::query(&sql).bind(json).execute(&self.pool).await?;
+        sqlx::query(AssertSqlSafe(sql))
+            .bind(json)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -459,7 +462,7 @@ impl<T: Entity> Repository<T> {
             quote_identifier(T::TABLE),
             quote_identifier(T::KEY_COLUMN)
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(AssertSqlSafe(sql))
             .bind(id)
             .fetch_optional(&self.pool)
             .await?;
@@ -473,7 +476,9 @@ impl<T: Entity> Repository<T> {
             quote_identifier(T::TABLE),
             quote_identifier(T::KEY_COLUMN)
         );
-        let rows = sqlx::query(&sql).fetch_all(&self.pool).await?;
+        let rows = sqlx::query(AssertSqlSafe(sql))
+            .fetch_all(&self.pool)
+            .await?;
         rows.into_iter()
             .map(|row| decode_record(row.try_get::<String, _>(0)?))
             .collect()
@@ -486,7 +491,7 @@ impl<T: Entity> Repository<T> {
     ) -> Result<RepositoryPage<T>, DatabaseError> {
         let limit = limit.clamp(1, 250);
         let count_sql = format!("SELECT COUNT(*) FROM {}", quote_identifier(T::TABLE));
-        let total_count = sqlx::query_scalar::<_, i64>(&count_sql)
+        let total_count = sqlx::query_scalar::<_, i64>(AssertSqlSafe(count_sql))
             .fetch_one(&self.pool)
             .await? as u64;
         let sql = format!(
@@ -494,7 +499,7 @@ impl<T: Entity> Repository<T> {
             quote_identifier(T::TABLE),
             quote_identifier(T::KEY_COLUMN)
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(AssertSqlSafe(sql))
             .bind(i64::from(limit))
             .bind(i64::from(offset))
             .fetch_all(&self.pool)
@@ -532,7 +537,7 @@ impl<T: Entity> Repository<T> {
             assignments.join(", "),
             quote_identifier(T::KEY_COLUMN)
         );
-        let result = sqlx::query(&sql)
+        let result = sqlx::query(AssertSqlSafe(sql))
             .bind(json)
             .bind(T::key(entity))
             .execute(&self.pool)
@@ -546,7 +551,10 @@ impl<T: Entity> Repository<T> {
             quote_identifier(T::TABLE),
             quote_identifier(T::KEY_COLUMN)
         );
-        let result = sqlx::query(&sql).bind(id).execute(&self.pool).await?;
+        let result = sqlx::query(AssertSqlSafe(sql))
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
         Ok(result.rows_affected() == 1)
     }
 }
@@ -665,7 +673,7 @@ impl Repository<Finding> {
         let project_id = filter.project_id.unwrap_or_default();
         let search = filter.search.trim().chars().take(200).collect::<String>();
         let count_sql = format!("SELECT COUNT(*) {FINDING_FILTER_FROM_WHERE}");
-        let total_count = sqlx::query_scalar::<_, i64>(&count_sql)
+        let total_count = sqlx::query_scalar::<_, i64>(AssertSqlSafe(count_sql))
             .bind(status)
             .bind(severity)
             .bind(project_id)
@@ -677,7 +685,7 @@ impl Repository<Finding> {
              ORDER BY json_extract(f.record_json, '$.priority_score') DESC, \
              json_extract(f.record_json, '$.updated_at') DESC, f.id LIMIT ?5 OFFSET ?6"
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(AssertSqlSafe(sql))
             .bind(status)
             .bind(severity)
             .bind(project_id)
@@ -950,7 +958,7 @@ async fn update_in_transaction<T: Entity>(
         assignments.join(", "),
         quote_identifier(T::KEY_COLUMN)
     );
-    sqlx::query(&sql)
+    sqlx::query(AssertSqlSafe(sql))
         .bind(json)
         .bind(T::key(entity))
         .execute(&mut **transaction)
@@ -979,7 +987,7 @@ async fn insert_in_transaction<T: Entity>(
         columns.join(", "),
         values.join(", ")
     );
-    sqlx::query(&sql)
+    sqlx::query(AssertSqlSafe(sql))
         .bind(json)
         .execute(&mut **transaction)
         .await?;

@@ -207,10 +207,12 @@ async fn nullable_component_version_migration_preserves_inventory_relations() {
         "finding_evidence",
         "remediations",
     ] {
-        let count = sqlx::query_scalar::<_, i64>(&format!("SELECT COUNT(*) FROM {table}"))
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM {table}"
+        )))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(count, 1, "{table} history remains intact");
     }
     let version_column = sqlx::query("PRAGMA table_info(components)")
