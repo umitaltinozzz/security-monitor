@@ -8,7 +8,6 @@ description = "Read-only Linux inventory agent for Security Monitor"
 
 [dependencies]
 chrono = { workspace = true }
-libc = { workspace = true }
 security-monitor-bounded-reader = { version = "0.1.0", path = "../../crates/bounded-reader" }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -22,6 +21,9 @@ tracing-subscriber = { workspace = true }
 url = { workspace = true }
 zeroize = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [[bin]]
 name = "secmon-agent"
 path = "src/main.rs"
@@ -29,3 +31,6 @@ path = "src/main.rs"
 [lib]
 name = "secmon_agent"
 path = "src/lib.rs"
+
+[lints]
+workspace = true

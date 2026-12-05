@@ -17,3 +17,6 @@ url = { workspace = true }
 [[bin]]
 name = "agent-protocol-schema"
 path = "src/bin/schema.rs"
+
+[lints]
+workspace = true
