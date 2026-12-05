@@ -502,7 +502,7 @@ async fn osv_updater_installs_a_downloaded_ecosystem_archive_atomically() {
     writer
         .start_file(
             "GHSA-abcd-efgh-ijkl.json",
-            SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+            SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
         )
         .unwrap();
     writer
@@ -529,6 +529,12 @@ async fn osv_updater_installs_a_downloaded_ecosystem_archive_atomically() {
     let database = OsvDatabase::open(temp.path().join("npm")).expect("installed dump");
     assert_eq!(database.query("npm", "fixture-package").len(), 1);
     assert!(!temp.path().join(".npm-staging").exists());
+    assert!(temp.path().join("npm/all.zip").is_file());
+    assert!(!temp.path().join("npm/GHSA-abcd-efgh-ijkl.json").exists());
+    assert_eq!(
+        fs::read(temp.path().join("npm/all.zip")).unwrap(),
+        scanner_archive
+    );
     assert_eq!(
         fs::read(temp.path().join("scanner-db/osv-scanner/npm/all.zip")).unwrap(),
         scanner_archive
@@ -663,6 +669,254 @@ async fn osv_updater_rejects_duplicate_archive_paths() {
         .await;
     assert!(result.is_err());
     assert!(!temp.path().join("npm").exists());
+}
+
+fn build_osv_zip(entries: &[(&str, &[u8])], method: CompressionMethod) -> Vec<u8> {
+    let mut writer = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(method);
+    for (name, payload) in entries {
+        writer.start_file(*name, options).unwrap();
+        writer.write_all(payload).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+fn assert_no_plaintext_marker_under(root: &Path, marker: &[u8]) {
+    fn visit(dir: &Path, marker: &[u8], file_count: &mut usize) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                visit(&path, marker, file_count);
+            } else {
+                *file_count += 1;
+                let contents = fs::read(&path).unwrap();
+                assert!(
+                    !contents
+                        .windows(marker.len())
+                        .any(|window| window == marker),
+                    "plaintext marker found in {}",
+                    path.display()
+                );
+                let is_metadata_json =
+                    path.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|name| {
+                            name == ".secmon-cache.json" || name.ends_with("-status.json")
+                        });
+                if !is_metadata_json {
+                    assert_ne!(
+                        path.extension().and_then(|ext| ext.to_str()),
+                        Some("json"),
+                        "unexpected raw advisory json file on disk: {}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+
+    let mut file_count = 0;
+    visit(root, marker, &mut file_count);
+    assert!(file_count > 0, "expected persisted files under data dir");
+}
+
+#[tokio::test]
+async fn osv_updater_never_writes_plaintext_advisory_payloads_to_disk_and_matches_advisories() {
+    const MARKER: &[u8] = b"SECMON_FIXTURE_HARMLESS_MARKER_9b4e2f1a_PLAINTEXT_FORBIDDEN";
+    let fixture =
+        include_bytes!("../../../tests/fixtures/advisory-db/PyPI/MAL-2026-0001.json").as_slice();
+    assert!(
+        fixture.windows(MARKER.len()).any(|window| window == MARKER),
+        "fixture must contain the marker string"
+    );
+
+    for compression in [CompressionMethod::Deflated, CompressionMethod::Stored] {
+        let server = MockServer::start().await;
+        let archive = build_osv_zip(&[("MAL-2026-0001.json", fixture)], compression);
+        Mock::given(method("GET"))
+            .and(path("/PyPI/all.zip"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(archive))
+            .mount(&server)
+            .await;
+
+        let temp = tempfile::tempdir().unwrap();
+        let data_dir = temp.path().join("advisories/osv");
+        let updater = OsvDatabaseUpdater::with_base_url(PublicDataHttp::for_tests(), server.uri());
+        let statuses = updater
+            .update_ecosystems(&data_dir, ["pypi".to_owned()])
+            .await
+            .expect("update pypi archive");
+        assert_eq!(statuses.len(), 1);
+        assert!(!statuses[0].stale);
+
+        assert_no_plaintext_marker_under(temp.path(), MARKER);
+
+        let database = OsvDatabase::open(data_dir.join("PyPI")).expect("open archive-backed db");
+        assert!(!database.status().stale);
+        let advisories = database.query("pypi", "fixture-malicious-pkg");
+        assert_eq!(advisories.len(), 1);
+        assert_eq!(advisories[0].canonical_id, "MAL-2026-0001");
+        assert!(
+            advisories[0]
+                .description
+                .as_deref()
+                .is_some_and(|text| text.contains(std::str::from_utf8(MARKER).unwrap()))
+        );
+        let findings = evaluate_inventory(
+            &advisories,
+            &inventory(component("fixture-malicious-pkg", Some("0.1.0"), "pypi")),
+        );
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].reason, FindingReason::AffectedVersion);
+    }
+}
+
+#[tokio::test]
+async fn osv_updater_migrates_legacy_extracted_directory_and_preserves_stale_semantics_on_failure()
+{
+    const MARKER: &[u8] = b"SECMON_FIXTURE_HARMLESS_MARKER_9b4e2f1a_PLAINTEXT_FORBIDDEN";
+    let fixture =
+        include_bytes!("../../../tests/fixtures/advisory-db/PyPI/MAL-2026-0001.json").as_slice();
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("advisories/osv");
+    let legacy_target = root.join("PyPI");
+    fs::create_dir_all(&legacy_target).unwrap();
+    fs::write(legacy_target.join("MAL-2026-0001.json"), fixture).unwrap();
+    fs::write(
+        legacy_target.join(".secmon-cache.json"),
+        serde_json::to_vec(&OsvUpdateStatus {
+            ecosystem: "pypi".to_owned(),
+            updated_at: Some(Utc::now() - chrono::Duration::hours(2)),
+            stale: false,
+            error: None,
+            ..OsvUpdateStatus::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    // Simulate a leftover staging directory from an interrupted legacy extraction.
+    let leftover_stage = root.join(".PyPI-staging");
+    fs::create_dir_all(&leftover_stage).unwrap();
+    fs::write(leftover_stage.join("MAL-2026-0001.json"), fixture).unwrap();
+
+    // Failed refresh must clean leftover staging, keep legacy data readable, and mark stale.
+    let offline_updater = OsvDatabaseUpdater::new(
+        PublicDataHttp::new(HttpPolicy {
+            public_downloads_enabled: false,
+        })
+        .unwrap(),
+    );
+    let failed = offline_updater
+        .update_ecosystems(&root, ["pypi".to_owned()])
+        .await
+        .expect("offline refresh returns stale status");
+    assert_eq!(failed.len(), 1);
+    assert!(failed[0].stale);
+    assert!(!leftover_stage.exists());
+    let legacy_db = OsvDatabase::open(&legacy_target).expect("legacy cache still opens offline");
+    assert!(legacy_db.status().stale);
+    assert_eq!(legacy_db.query("pypi", "fixture-malicious-pkg").len(), 1);
+
+    // Clear retry backoff to simulate the next scheduled/manual update succeeding.
+    let expired_backoff = OsvUpdateStatus {
+        ecosystem: "pypi".to_owned(),
+        updated_at: legacy_db.status().updated_at,
+        stale: true,
+        error: Some("offline".to_owned()),
+        consecutive_failures: 1,
+        retry_after_at: Some(Utc::now() - chrono::Duration::seconds(1)),
+    };
+    fs::write(
+        legacy_target.join(".secmon-cache.json"),
+        serde_json::to_vec(&expired_backoff).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        root.join(".PyPI-status.json"),
+        serde_json::to_vec(&expired_backoff).unwrap(),
+    )
+    .unwrap();
+
+    let server = MockServer::start().await;
+    let archive = build_osv_zip(
+        &[("MAL-2026-0001.json", fixture)],
+        CompressionMethod::Deflated,
+    );
+    Mock::given(method("GET"))
+        .and(path("/PyPI/all.zip"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(archive))
+        .mount(&server)
+        .await;
+    let online_updater =
+        OsvDatabaseUpdater::with_base_url(PublicDataHttp::for_tests(), server.uri());
+    let migrated = online_updater
+        .update_ecosystems(&root, ["pypi".to_owned()])
+        .await
+        .expect("migrated update succeeds");
+    assert_eq!(migrated.len(), 1);
+    assert!(!migrated[0].stale);
+    assert!(!legacy_target.join("MAL-2026-0001.json").exists());
+    assert!(legacy_target.join("all.zip").is_file());
+    assert!(!root.join(".PyPI-previous").exists());
+    assert!(!root.join(".PyPI-staging").exists());
+    assert_no_plaintext_marker_under(temp.path(), MARKER);
+
+    let database = OsvDatabase::open(&legacy_target).expect("open migrated archive db");
+    assert!(!database.status().stale);
+    assert_eq!(database.query("pypi", "fixture-malicious-pkg").len(), 1);
+}
+
+#[test]
+fn osv_database_open_marks_stale_on_corrupt_archive_entry_and_rejects_traversal() {
+    let valid = include_bytes!("../../../tests/fixtures/advisory-db/npm/GHSA-abcd-efgh-ijkl.json")
+        .as_slice();
+    let temp = tempfile::tempdir().unwrap();
+
+    // Archive with one valid entry and one corrupt JSON entry stays queryable but stale.
+    let partial_dir = temp.path().join("npm");
+    fs::create_dir_all(&partial_dir).unwrap();
+    fs::write(
+        partial_dir.join("all.zip"),
+        build_osv_zip(
+            &[
+                ("GHSA-abcd-efgh-ijkl.json", valid),
+                ("BROKEN.json", b"{not-json"),
+            ],
+            CompressionMethod::Deflated,
+        ),
+    )
+    .unwrap();
+    fs::write(
+        partial_dir.join(".secmon-cache.json"),
+        serde_json::to_vec(&OsvUpdateStatus {
+            ecosystem: "npm".to_owned(),
+            updated_at: Some(Utc::now()),
+            stale: false,
+            error: None,
+            ..OsvUpdateStatus::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let database = OsvDatabase::open(&partial_dir).expect("partial archive opens");
+    assert!(database.status().stale);
+    assert_eq!(
+        database.status().error.as_deref(),
+        Some("corrupt_advisory_entry_skipped")
+    );
+    assert_eq!(database.query("npm", "fixture-package").len(), 1);
+
+    // Tampered archive with path traversal is rejected outright.
+    let traversal_dir = temp.path().join("tampered");
+    fs::create_dir_all(&traversal_dir).unwrap();
+    fs::write(
+        traversal_dir.join("all.zip"),
+        build_osv_zip(&[("../../escape.json", valid)], CompressionMethod::Deflated),
+    )
+    .unwrap();
+    assert!(OsvDatabase::open(&traversal_dir).is_err());
 }
 
 #[test]

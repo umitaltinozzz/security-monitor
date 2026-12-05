@@ -10,7 +10,7 @@ use security_monitor_core::{Advisory, AdvisorySource, AffectedRange, RangeEvent}
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tempfile::NamedTempFile;
-use zip::ZipArchive;
+use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::{
     ProviderError,
@@ -22,8 +22,11 @@ use crate::{
 
 const OSV_DUMP_BASE: &str = "https://osv-vulnerabilities.storage.googleapis.com";
 pub const OSV_SCANNER_DB_RELATIVE_DIR: &str = "advisories/osv/scanner-db";
+const OSV_ARCHIVE_FILENAME: &str = "all.zip";
+const CACHE_METADATA_FILENAME: &str = ".secmon-cache.json";
 const MAX_OSV_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_OSV_EXPANDED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+const MAX_OSV_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_OSV_ARCHIVE_ENTRIES: usize = 500_000;
 const MAX_OSV_PATH_BYTES: usize = 1024;
 const MAX_OSV_PATH_DEPTH: usize = 16;
@@ -163,9 +166,17 @@ impl OsvDatabaseUpdater {
     ) -> Result<OsvUpdateStatus, ProviderError> {
         let target = root.join(slug);
         let archive = root.join(format!(".{slug}-download.zip"));
+        let stage = root.join(format!(".{slug}-staging"));
         let backup = root.join(format!(".{slug}-previous"));
         if !target.exists() && backup.exists() {
             fs::rename(&backup, &target).map_err(ProviderError::Io)?;
+        } else if target.exists() && backup.exists() {
+            fs::remove_dir_all(&backup).map_err(ProviderError::Io)?;
+        }
+        // Clean up any leftover staging directory (for example, from an interrupted legacy
+        // extraction) before checking backoff or downloading.
+        if stage.exists() {
+            fs::remove_dir_all(&stage).map_err(ProviderError::Io)?;
         }
         let previous = read_update_status(root, &target, slug)?;
         if let Some(status) = previous.as_ref().filter(|status| {
@@ -188,20 +199,14 @@ impl OsvDatabaseUpdater {
             return Ok(stale_status);
         }
 
-        let stage = root.join(format!(".{slug}-staging"));
-        if stage.exists() {
-            fs::remove_dir_all(&stage).map_err(ProviderError::Io)?;
-        }
-        fs::create_dir_all(&stage).map_err(ProviderError::Io)?;
-        let archive_for_extract = archive.clone();
-        let stage_for_extract = stage.clone();
-        let extract_result = tokio::task::spawn_blocking(move || {
-            extract_osv_archive(&archive_for_extract, &stage_for_extract)
+        let archive_for_validate = archive.clone();
+        let root_for_validate = root.to_path_buf();
+        let validate_result = tokio::task::spawn_blocking(move || {
+            prepare_osv_archive(&archive_for_validate, &root_for_validate)
         })
         .await
         .map_err(|_| ProviderError::InvalidData)?;
-        if let Err(error) = extract_result {
-            let _ = fs::remove_dir_all(&stage);
+        if let Err(error) = validate_result {
             let _ = fs::remove_file(&archive);
             let stale_status = failure_status(ecosystem, previous, &error);
             write_update_status(root, &target, slug, &stale_status)?;
@@ -212,11 +217,17 @@ impl OsvDatabaseUpdater {
             };
         }
         if let Err(error) = install_scanner_archive(root, slug, &archive) {
-            let _ = fs::remove_dir_all(&stage);
             let _ = fs::remove_file(&archive);
             let stale_status = failure_status(ecosystem, previous, &error);
             write_update_status(root, &target, slug, &stale_status)?;
             return Ok(stale_status);
+        }
+
+        fs::create_dir_all(&stage).map_err(ProviderError::Io)?;
+        if let Err(error) = fs::rename(&archive, stage.join(OSV_ARCHIVE_FILENAME)) {
+            let _ = fs::remove_dir_all(&stage);
+            let _ = fs::remove_file(&archive);
+            return Err(ProviderError::Io(error));
         }
         let fetched_at = Utc::now();
         let metadata = OsvUpdateStatus {
@@ -227,30 +238,32 @@ impl OsvDatabaseUpdater {
             consecutive_failures: 0,
             retry_after_at: None,
         };
-        atomic_write(
-            &stage.join(".secmon-cache.json"),
+        if let Err(error) = atomic_write(
+            &stage.join(CACHE_METADATA_FILENAME),
             &serde_json::to_vec(&metadata)?,
-        )?;
+        ) {
+            let _ = fs::remove_dir_all(&stage);
+            return Err(error);
+        }
 
         if backup.exists() {
             fs::remove_dir_all(&backup).map_err(ProviderError::Io)?;
         }
         let moved_old = target.exists();
-        if moved_old {
-            fs::rename(&target, &backup).map_err(ProviderError::Io)?;
+        if moved_old && let Err(error) = fs::rename(&target, &backup) {
+            let _ = fs::remove_dir_all(&stage);
+            return Err(ProviderError::Io(error));
         }
         if let Err(error) = fs::rename(&stage, &target) {
             if moved_old {
                 let _ = fs::rename(&backup, &target);
             }
             let _ = fs::remove_dir_all(&stage);
-            let _ = fs::remove_file(&archive);
             return Err(ProviderError::Io(error));
         }
         if moved_old {
             fs::remove_dir_all(&backup).map_err(ProviderError::Io)?;
         }
-        fs::remove_file(&archive).map_err(ProviderError::Io)?;
         write_update_status(root, &target, slug, &metadata)?;
         Ok(metadata)
     }
@@ -294,9 +307,20 @@ fn install_scanner_archive(root: &Path, slug: &str, archive: &Path) -> Result<()
 impl OsvDatabase {
     pub fn open(directory: impl AsRef<Path>) -> Result<Self, ProviderError> {
         let directory = directory.as_ref();
-        let status = read_cache_status(directory)?.unwrap_or(OsvUpdateStatus {
+        if !directory.exists() {
+            return Err(ProviderError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "OSV cache directory is missing",
+            )));
+        }
+        let canonical_dir = directory.canonicalize().map_err(ProviderError::Io)?;
+        if !canonical_dir.is_dir() {
+            return Err(ProviderError::InvalidData);
+        }
+        let status = read_cache_status(&canonical_dir)?.unwrap_or(OsvUpdateStatus {
             ecosystem: directory
                 .file_name()
+                .or_else(|| canonical_dir.file_name())
                 .and_then(|name| name.to_str())
                 .unwrap_or("unknown")
                 .to_owned(),
@@ -309,45 +333,22 @@ impl OsvDatabase {
             by_package: HashMap::new(),
             status,
         };
-        let mut files = Vec::new();
-        collect_json_files(directory, &mut files)?;
-        files.sort();
-        for path in files {
-            let bytes = match fs::read(&path) {
-                Ok(bytes) => bytes,
-                Err(_) => {
-                    database.status.stale = true;
-                    database.status.error = Some("corrupt_advisory_entry_skipped".to_owned());
-                    continue;
+        let archive_path = canonical_dir.join(OSV_ARCHIVE_FILENAME);
+        match fs::symlink_metadata(&archive_path) {
+            Ok(metadata) => {
+                if !metadata.file_type().is_file() {
+                    return Err(ProviderError::InvalidData);
                 }
-            };
-            let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
-                database.status.stale = true;
-                database.status.error = Some("corrupt_advisory_entry_skipped".to_owned());
-                continue;
-            };
-            if value.get("id").and_then(Value::as_str).is_none() {
-                database.status.stale = true;
-                database.status.error = Some("corrupt_advisory_entry_skipped".to_owned());
-                continue;
-            }
-            let Ok(advisory) = parse_osv_advisory(&bytes) else {
-                database.status.stale = true;
-                database.status.error = Some("corrupt_advisory_entry_skipped".to_owned());
-                continue;
-            };
-            for affected in &advisory.affected_ranges {
-                if let Some(package) = &affected.package {
-                    database
-                        .by_package
-                        .entry((
-                            affected.ecosystem.clone(),
-                            normalize_package_name(&affected.ecosystem, package),
-                        ))
-                        .or_default()
-                        .push(advisory.clone());
+                let canonical_archive = archive_path.canonicalize().map_err(ProviderError::Io)?;
+                if !canonical_archive.starts_with(&canonical_dir) {
+                    return Err(ProviderError::InvalidData);
                 }
+                load_archive_advisories(&canonical_archive, &mut database)?;
             }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                load_legacy_directory_advisories(&canonical_dir, &mut database)?;
+            }
+            Err(error) => return Err(ProviderError::Io(error)),
         }
         for advisories in database.by_package.values_mut() {
             advisories.sort_by(|left, right| left.canonical_id.cmp(&right.canonical_id));
@@ -534,6 +535,134 @@ pub(super) fn parse_osv_advisory(bytes: &[u8]) -> Result<Advisory, ProviderError
     })
 }
 
+fn index_advisory_bytes(database: &mut OsvDatabase, bytes: &[u8]) {
+    let Ok(advisory) = parse_osv_advisory(bytes) else {
+        database.status.stale = true;
+        database.status.error = Some("corrupt_advisory_entry_skipped".to_owned());
+        return;
+    };
+    for affected in &advisory.affected_ranges {
+        if let Some(package) = &affected.package {
+            database
+                .by_package
+                .entry((
+                    affected.ecosystem.clone(),
+                    normalize_package_name(&affected.ecosystem, package),
+                ))
+                .or_default()
+                .push(advisory.clone());
+        }
+    }
+}
+
+fn load_legacy_directory_advisories(
+    directory: &Path,
+    database: &mut OsvDatabase,
+) -> Result<(), ProviderError> {
+    let mut files = Vec::new();
+    collect_json_files(directory, &mut files)?;
+    files.sort();
+    for path in files {
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                database.status.stale = true;
+                database.status.error = Some("corrupt_advisory_entry_skipped".to_owned());
+                continue;
+            }
+        };
+        index_advisory_bytes(database, &bytes);
+    }
+    Ok(())
+}
+
+fn is_advisory_json_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+        && path.file_name().and_then(|name| name.to_str()) != Some(CACHE_METADATA_FILENAME)
+}
+
+fn validate_archive_entry_path(
+    entry: &zip::read::ZipFile<'_, File>,
+    seen_paths: &mut HashSet<String>,
+) -> Result<PathBuf, ProviderError> {
+    let Some(relative_path) = entry.enclosed_name() else {
+        return Err(ProviderError::InvalidData);
+    };
+    let normalized_path = relative_path
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().to_lowercase())
+        .collect::<Vec<_>>()
+        .join("/");
+    if normalized_path.len() > MAX_OSV_PATH_BYTES
+        || relative_path.components().count() > MAX_OSV_PATH_DEPTH
+        || !seen_paths.insert(normalized_path)
+    {
+        return Err(ProviderError::InvalidData);
+    }
+    if !entry.is_dir()
+        && entry
+            .unix_mode()
+            .is_some_and(|mode| mode & 0o170000 == 0o120000)
+    {
+        return Err(ProviderError::InvalidData);
+    }
+    Ok(relative_path)
+}
+
+fn load_archive_advisories(
+    archive_path: &Path,
+    database: &mut OsvDatabase,
+) -> Result<(), ProviderError> {
+    let file = File::open(archive_path).map_err(ProviderError::Io)?;
+    if file.metadata().map_err(ProviderError::Io)?.len() > MAX_OSV_ARCHIVE_BYTES {
+        return Err(ProviderError::DownloadTooLarge);
+    }
+    let mut archive = ZipArchive::new(file)?;
+    if archive.len() > MAX_OSV_ARCHIVE_ENTRIES {
+        return Err(ProviderError::DownloadTooLarge);
+    }
+    let mut expanded = 0_u64;
+    let mut seen_paths = HashSet::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        let relative_path = validate_archive_entry_path(&entry, &mut seen_paths)?;
+        if entry.is_dir() || !is_advisory_json_path(&relative_path) {
+            continue;
+        }
+        let remaining = MAX_OSV_EXPANDED_BYTES.saturating_sub(expanded);
+        let entry_limit = remaining.min(MAX_OSV_ENTRY_BYTES);
+        let declared_size = entry.size();
+        if declared_size > entry_limit {
+            return Err(ProviderError::DownloadTooLarge);
+        }
+        let mut bytes = Vec::with_capacity(declared_size.min(1024 * 1024) as usize);
+        if entry
+            .by_ref()
+            .take(entry_limit + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+        {
+            database.status.stale = true;
+            database.status.error = Some("corrupt_advisory_entry_skipped".to_owned());
+            continue;
+        }
+        let read_len = bytes.len() as u64;
+        if read_len > entry_limit {
+            return Err(ProviderError::DownloadTooLarge);
+        }
+        if read_len != declared_size {
+            return Err(ProviderError::InvalidData);
+        }
+        expanded = expanded
+            .checked_add(read_len)
+            .ok_or(ProviderError::DownloadTooLarge)?;
+        index_advisory_bytes(database, &bytes);
+    }
+    Ok(())
+}
+
 fn collect_json_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), ProviderError> {
     if !directory.exists() {
         return Err(ProviderError::Io(std::io::Error::new(
@@ -550,72 +679,59 @@ fn collect_json_files(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), 
         let file_type = entry.file_type().map_err(ProviderError::Io)?;
         if file_type.is_dir() {
             collect_json_files(&entry.path(), files)?;
-        } else if file_type.is_file()
-            && entry.path().extension().and_then(|ext| ext.to_str()) == Some("json")
-            && entry.file_name() != ".secmon-cache.json"
-        {
+        } else if file_type.is_file() && is_advisory_json_path(&entry.path()) {
             files.push(entry.path());
         }
     }
     Ok(())
 }
 
-fn extract_osv_archive(archive_path: &Path, destination: &Path) -> Result<(), ProviderError> {
+/// Validates an OSV archive without extracting files to disk. If any entry was stored
+/// uncompressed (`CompressionMethod::Stored`), rewrites the validated JSON entries into a
+/// deflated archive so raw advisory text is never persisted in plain text on disk.
+fn prepare_osv_archive(archive_path: &Path, root: &Path) -> Result<(), ProviderError> {
+    let needs_recompression = validate_osv_archive(archive_path)?;
+    if needs_recompression {
+        recompress_osv_archive(archive_path, root)?;
+    }
+    Ok(())
+}
+
+fn validate_osv_archive(archive_path: &Path) -> Result<bool, ProviderError> {
     let file = File::open(archive_path).map_err(ProviderError::Io)?;
+    if file.metadata().map_err(ProviderError::Io)?.len() > MAX_OSV_ARCHIVE_BYTES {
+        return Err(ProviderError::DownloadTooLarge);
+    }
     let mut archive = ZipArchive::new(file)?;
     if archive.len() > MAX_OSV_ARCHIVE_ENTRIES {
         return Err(ProviderError::DownloadTooLarge);
     }
     let mut expanded = 0_u64;
-    let mut extracted_paths = HashSet::new();
+    let mut seen_paths = HashSet::new();
+    let mut needs_recompression = false;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
-        let Some(relative_path) = entry.enclosed_name() else {
-            return Err(ProviderError::InvalidData);
-        };
-        let normalized_path = relative_path
-            .components()
-            .map(|component| component.as_os_str().to_string_lossy().to_lowercase())
-            .collect::<Vec<_>>()
-            .join("/");
-        if normalized_path.len() > MAX_OSV_PATH_BYTES
-            || relative_path.components().count() > MAX_OSV_PATH_DEPTH
-            || !extracted_paths.insert(normalized_path)
-        {
-            return Err(ProviderError::InvalidData);
-        }
+        let relative_path = validate_archive_entry_path(&entry, &mut seen_paths)?;
         if entry.is_dir() {
-            fs::create_dir_all(destination.join(relative_path)).map_err(ProviderError::Io)?;
             continue;
         }
-        if entry
-            .unix_mode()
-            .is_some_and(|mode| mode & 0o170000 == 0o120000)
-        {
-            return Err(ProviderError::InvalidData);
+        if entry.compression() == CompressionMethod::Stored {
+            needs_recompression = true;
         }
-        if !relative_path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
-        {
+        if !is_advisory_json_path(&relative_path) {
             continue;
         }
         let remaining = MAX_OSV_EXPANDED_BYTES.saturating_sub(expanded);
+        let entry_limit = remaining.min(MAX_OSV_ENTRY_BYTES);
         let declared_size = entry.size();
-        if declared_size > remaining {
+        if declared_size > entry_limit {
             return Err(ProviderError::DownloadTooLarge);
         }
-        let output_path = destination.join(relative_path);
-        if let Some(parent) = output_path.parent() {
-            fs::create_dir_all(parent).map_err(ProviderError::Io)?;
-        }
-        let mut output = File::create(output_path).map_err(ProviderError::Io)?;
         let written = {
-            let mut limited = entry.by_ref().take(remaining + 1);
-            std::io::copy(&mut limited, &mut output).map_err(ProviderError::Io)?
+            let mut limited = entry.by_ref().take(entry_limit + 1);
+            std::io::copy(&mut limited, &mut std::io::sink()).map_err(ProviderError::Io)?
         };
-        if written > remaining {
+        if written > entry_limit {
             return Err(ProviderError::DownloadTooLarge);
         }
         if written != declared_size {
@@ -624,8 +740,61 @@ fn extract_osv_archive(archive_path: &Path, destination: &Path) -> Result<(), Pr
         expanded = expanded
             .checked_add(written)
             .ok_or(ProviderError::DownloadTooLarge)?;
-        output.flush().map_err(ProviderError::Io)?;
     }
+    Ok(needs_recompression)
+}
+
+fn recompress_osv_archive(archive_path: &Path, root: &Path) -> Result<(), ProviderError> {
+    let file = File::open(archive_path).map_err(ProviderError::Io)?;
+    let mut archive = ZipArchive::new(file)?;
+    if archive.len() > MAX_OSV_ARCHIVE_ENTRIES {
+        return Err(ProviderError::DownloadTooLarge);
+    }
+    let temporary = NamedTempFile::new_in(root).map_err(ProviderError::Io)?;
+    let mut writer = ZipWriter::new(temporary);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let mut expanded = 0_u64;
+    let mut seen_paths = HashSet::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        let relative_path = validate_archive_entry_path(&entry, &mut seen_paths)?;
+        if entry.is_dir() || !is_advisory_json_path(&relative_path) {
+            continue;
+        }
+        let remaining = MAX_OSV_EXPANDED_BYTES.saturating_sub(expanded);
+        let entry_limit = remaining.min(MAX_OSV_ENTRY_BYTES);
+        let declared_size = entry.size();
+        if declared_size > entry_limit {
+            return Err(ProviderError::DownloadTooLarge);
+        }
+        let entry_name = relative_path
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        writer.start_file(entry_name, options)?;
+        let written = {
+            let mut limited = entry.by_ref().take(entry_limit + 1);
+            std::io::copy(&mut limited, &mut writer).map_err(ProviderError::Io)?
+        };
+        if written > entry_limit {
+            return Err(ProviderError::DownloadTooLarge);
+        }
+        if written != declared_size {
+            return Err(ProviderError::InvalidData);
+        }
+        expanded = expanded
+            .checked_add(written)
+            .ok_or(ProviderError::DownloadTooLarge)?;
+    }
+    let mut temporary = writer.finish()?;
+    temporary.as_file_mut().flush().map_err(ProviderError::Io)?;
+    temporary.as_file().sync_all().map_err(ProviderError::Io)?;
+    // Close the source archive handle before replacing archive_path on Windows.
+    drop(archive);
+    temporary
+        .persist(archive_path)
+        .map_err(|error| ProviderError::Io(error.error))?;
     Ok(())
 }
 

@@ -1,0 +1,19 @@
+{
+  "id": "MAL-2026-0001",
+  "modified": "2026-10-24T09:30:00Z",
+  "published": "2026-10-24T09:00:00Z",
+  "aliases": [],
+  "summary": "Malicious fixture package",
+  "details": "Harmless test fixture advisory carrying marker SECMON_FIXTURE_HARMLESS_MARKER_9b4e2f1a_PLAINTEXT_FORBIDDEN to verify raw advisory payloads are never written to disk in plain text.",
+  "affected": [{
+    "package": {"ecosystem": "PyPI", "name": "fixture-malicious-pkg"},
+    "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}],
+    "versions": ["0.1.0"]
+  }],
+  "references": [{"type": "ADVISORY", "url": "https://osv.dev/vulnerability/MAL-2026-0001"}],
+  "severity": [],
+  "database_specific": {
+    "severity": "CRITICAL",
+    "source": "https://osv.dev/vulnerability/MAL-2026-0001"
+  }
+}
