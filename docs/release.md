@@ -94,6 +94,10 @@ On Windows, use `Get-FileHash <file> -Algorithm SHA256` and compare the value wi
 
 For an unsigned Windows installer, SmartScreen shows **Windows protected your PC**; choose **More info → Run anyway** only after the hash matches. For an unsigned macOS app, Gatekeeper refuses the first launch; after the hash matches, open it once with right-click → **Open**, or run `xattr -dr com.apple.quarantine "/Applications/Security Monitor.app"`.
 
+### Windows Defender false positives on unsigned builds
+
+Unsigned Windows binaries—including local `cargo build` outputs and release builds produced without an Authenticode certificate—can trigger Microsoft Defender ML heuristics (for example `Trojan:Win32/Bearfoos.B!ml`) when performing security-scanning or advisory-cache operations. Published Windows release binaries should be Authenticode code-signed using the Windows signing secrets documented in [Configure release signing](#configure-release-signing) above. Do not disable Windows Defender or add broad antivirus exclusions as a workaround; instead, verify downloaded releases with `SHA256SUMS` and `minisign`, or wait for Authenticode-signed release binaries.
+
 ## Install an update
 
 Open **Settings → Updates** and choose **Check for updates**. Checking and downloading require **Allow public downloads** in network and privacy settings. The app only contacts this repository's HTTPS release endpoint and GitHub's release asset host, checks the Tauri signature, and displays bounded release notes. Choose **Install update** to download and restart into the reviewed version. The app checks the manifest again before installation and refuses if the available version changed.

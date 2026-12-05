@@ -5,7 +5,7 @@ description: Build Security Monitor, scan your first project, and compare it wit
 
 # Getting started
 
-This guide takes you from a fresh checkout to a finding that shows both its repository and its production status. Signed installers are not published yet, so the app is built from source.
+This guide takes you from a fresh checkout to a finding that shows both its repository and its production status. Signed installers are not published yet, so the app is built from source. On Windows, unsigned local builds can occasionally trigger Microsoft Defender heuristic false positives; see [Signed releases and updates](release.md#windows-defender-false-positives-on-unsigned-builds) for details on code-signed releases.
 
 ## 1. Build and open the desktop app
 
