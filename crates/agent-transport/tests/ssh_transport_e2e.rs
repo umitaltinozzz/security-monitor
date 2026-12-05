@@ -169,15 +169,21 @@ impl server::Handler for FixtureServer {
         Ok(())
     }
 
-    async fn auth_publickey(&mut self, user: &str, key: &PublicKey) -> Result<Auth, Self::Error> {
-        Ok(if user == "secmon" && key == &self.authorized_key {
-            Auth::Accept
-        } else {
-            Auth::Reject {
-                proceed_with_methods: None,
-                partial_success: false,
-            }
-        })
+    async fn auth_publickey(
+        &mut self,
+        user: &str,
+        key: server::VerifiedPublicKey<'_>,
+    ) -> Result<Auth, Self::Error> {
+        Ok(
+            if user == "secmon" && key.public_key == &self.authorized_key {
+                Auth::Accept
+            } else {
+                Auth::Reject {
+                    proceed_with_methods: None,
+                    partial_success: false,
+                }
+            },
+        )
     }
 
     async fn exec_request(

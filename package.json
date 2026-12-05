@@ -5,6 +5,12 @@
   "engines": {
     "node": ">=22"
   },
+  "pnpm": {
+    "overrides": {
+      "cross-spawn": "7.1.1",
+      "ws": "8.23.0"
+    }
+  },
   "scripts": {
     "test:release": "node --test scripts/release/release.test.mjs"
   }
