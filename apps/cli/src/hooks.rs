@@ -530,7 +530,14 @@ fn git_output_with_timeout(
 fn terminate_git_process(child: &mut std::process::Child) {
     #[cfg(unix)]
     {
-        let _ = unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+        // The child runs in its own process group; kill the whole group so
+        // git's helper processes do not outlive the timeout.
+        if let Some(pid) = i32::try_from(child.id())
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+        {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
     }
     let _ = child.kill();
     let _ = child.wait();

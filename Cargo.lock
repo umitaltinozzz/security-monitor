@@ -4844,7 +4844,7 @@ dependencies = [
  "chrono",
  "clap",
  "hex",
- "libc",
+ "rustix",
  "security-monitor-advisory-providers",
  "security-monitor-agent-protocol",
  "security-monitor-agent-transport",
