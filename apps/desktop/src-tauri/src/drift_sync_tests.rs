@@ -102,6 +102,7 @@ async fn seeded(status: FindingStatus) -> (Database, Project) {
         name: "lodash".to_owned(),
         version: Some("4.17.20".to_owned()),
         source_type: "lockfile".to_owned(),
+        dependency_scope: "unknown".to_owned(),
         created_at: now(),
     };
     database

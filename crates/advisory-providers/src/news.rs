@@ -936,6 +936,7 @@ mod tests {
                 name: "next".to_owned(),
                 version: Some("14.2.1".to_owned()),
                 source_type: "lockfile".to_owned(),
+                dependency_scope: "unknown".to_owned(),
                 created_at: now,
             })
             .await

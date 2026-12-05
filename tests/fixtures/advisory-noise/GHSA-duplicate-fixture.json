@@ -1,0 +1,1 @@
+{"id":"GHSA-duplicate-fixture","summary":"Duplicate Advisory: original","related":["GHSA-original-fixture"],"affected":[{"package":{"ecosystem":"npm","name":"example"},"versions":["1.0.0"]}]}

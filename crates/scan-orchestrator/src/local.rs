@@ -385,7 +385,10 @@ impl LocalProjectScanner {
         let mut instances = Vec::with_capacity(inventory.components.len());
         for package in &inventory.components {
             let component = if let Some(component) = stored_components.get(&package.purl) {
-                component.clone()
+                let mut component = component.clone();
+                component.dependency_scope = package.dependency_scope.clone();
+                new_components.push(component.clone());
+                component
             } else {
                 let component = component_record(package, now);
                 new_components.push(component.clone());
@@ -730,6 +733,7 @@ fn component_record(package: &InventoryComponent, now: DateTime<Utc>) -> Compone
         name: package.name.clone(),
         version: package.version.clone(),
         source_type: package.source_type.clone(),
+        dependency_scope: package.dependency_scope.clone(),
         created_at: now,
     }
 }
@@ -984,6 +988,7 @@ mod freshness_tests {
                 name: "example".to_owned(),
                 version: Some("1.0.0".to_owned()),
                 source_type: "fixture".to_owned(),
+                dependency_scope: "unknown".to_owned(),
                 evidence_paths: vec!["lockfile".to_owned()],
             }],
             project_roots: Vec::new(),

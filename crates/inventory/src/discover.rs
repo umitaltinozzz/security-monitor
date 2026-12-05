@@ -127,7 +127,10 @@ pub fn scan_repository(root: impl AsRef<Path>) -> Result<Inventory, InventoryErr
             }
         };
         match parse_lockfile(file_format, &contents) {
-            Ok((packages, needs_review)) => {
+            Ok((mut packages, needs_review)) => {
+                if matches!(file_format, "yarn.lock" | "Cargo.lock") {
+                    apply_manifest_scope(&root, &canonical, file_format, &mut packages);
+                }
                 add_packages(
                     packages,
                     &relative_text,
@@ -167,6 +170,79 @@ pub fn scan_repository(root: impl AsRef<Path>) -> Result<Inventory, InventoryErr
         complete: state.diagnostics.is_empty(),
         diagnostics: state.diagnostics,
     })
+}
+
+fn apply_manifest_scope(
+    root: &Path,
+    lockfile: &Path,
+    format: &str,
+    packages: &mut [ParsedPackage],
+) {
+    let manifest = lockfile.with_file_name(if format == "Cargo.lock" {
+        "Cargo.toml"
+    } else {
+        "package.json"
+    });
+    let Ok(canonical) = manifest.canonicalize() else {
+        return;
+    };
+    if !canonical.starts_with(root) {
+        return;
+    }
+    let Ok(contents) = read_bounded_text(&canonical, MAX_INVENTORY_FILE_BYTES) else {
+        return;
+    };
+    if format == "Cargo.lock" {
+        let Ok(value) = toml::from_str::<toml::Value>(&contents) else {
+            return;
+        };
+        for package in packages {
+            let runtime = ["dependencies", "build-dependencies"]
+                .iter()
+                .any(|section| {
+                    value
+                        .get(section)
+                        .and_then(toml::Value::as_table)
+                        .is_some_and(|deps| deps.contains_key(&package.name))
+                });
+            let development = value
+                .get("dev-dependencies")
+                .and_then(toml::Value::as_table)
+                .is_some_and(|deps| deps.contains_key(&package.name));
+            package.dependency_scope = if runtime {
+                "runtime"
+            } else if development {
+                "development"
+            } else {
+                "unknown"
+            };
+        }
+    } else {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&contents) else {
+            return;
+        };
+        for package in packages {
+            let runtime = ["dependencies", "optionalDependencies"]
+                .iter()
+                .any(|section| {
+                    value
+                        .get(section)
+                        .and_then(serde_json::Value::as_object)
+                        .is_some_and(|deps| deps.contains_key(&package.name))
+                });
+            let development = value
+                .get("devDependencies")
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(|deps| deps.contains_key(&package.name));
+            package.dependency_scope = if runtime {
+                "runtime"
+            } else if development {
+                "development"
+            } else {
+                "unknown"
+            };
+        }
+    }
 }
 
 fn discover_files(root: &Path, state: &mut ScanState) {
@@ -420,6 +496,8 @@ fn add_packages(
             .entry(purl.clone())
             .and_modify(|component| {
                 component.evidence_paths.push(relative_path.to_owned());
+                component.dependency_scope =
+                    merge_scope(&component.dependency_scope, package.dependency_scope).to_owned();
                 if package.source_type == "lockfile" {
                     component.source_type = "lockfile".to_owned();
                 }
@@ -430,8 +508,19 @@ fn add_packages(
                 name: package.name,
                 version: package.version,
                 source_type: package.source_type.to_owned(),
+                dependency_scope: package.dependency_scope.to_owned(),
                 evidence_paths: vec![relative_path.to_owned()],
             });
+    }
+}
+
+fn merge_scope(left: &str, right: &str) -> &'static str {
+    if left == "runtime" || right == "runtime" {
+        "runtime"
+    } else if left == "development" && right == "development" {
+        "development"
+    } else {
+        "unknown"
     }
 }
 

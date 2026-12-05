@@ -3,6 +3,7 @@ use cargo_lock::Lockfile as CargoLockfile;
 use pep508_rs::{Requirement, VerbatimUrl, VersionOrUrl};
 use serde_json::Value as JsonValue;
 use serde_yaml_ng::Value as YamlValue;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::str::FromStr;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,6 +12,7 @@ pub(crate) struct ParsedPackage {
     pub(crate) name: String,
     pub(crate) version: Option<String>,
     pub(crate) source_type: &'static str,
+    pub(crate) dependency_scope: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +65,7 @@ pub(crate) fn parse_requirement_line(line: &str) -> Result<Option<ParsedPackage>
         name: requirement.name.to_string(),
         version,
         source_type: "manifest",
+        dependency_scope: "unknown",
     }))
 }
 
@@ -79,6 +82,7 @@ pub(crate) fn parse_editable_requirement(line: &str) -> Option<ParsedPackage> {
         name: name.to_owned(),
         version: None,
         source_type: "manifest",
+        dependency_scope: "unknown",
     })
 }
 
@@ -151,9 +155,12 @@ fn parse_package_lock(contents: &str) -> Result<Vec<ParsedPackage>, ParseFailure
                 Some(version),
                 "lockfile",
             );
+            if let Some(package) = packages.last_mut() {
+                package.dependency_scope = npm_scope(item);
+            }
         }
     } else if let Some(dependencies) = root.get("dependencies") {
-        parse_npm_v1_dependencies(dependencies, &mut packages)?;
+        parse_npm_v1_dependencies(dependencies, &mut packages, "unknown")?;
     } else {
         return Err(ParseFailure);
     }
@@ -163,10 +170,17 @@ fn parse_package_lock(contents: &str) -> Result<Vec<ParsedPackage>, ParseFailure
 fn parse_npm_v1_dependencies(
     value: &JsonValue,
     packages: &mut Vec<ParsedPackage>,
+    inherited_scope: &'static str,
 ) -> Result<(), ParseFailure> {
     let dependencies = value.as_object().ok_or(ParseFailure)?;
     for (key, dependency) in dependencies {
         let item = dependency.as_object().ok_or(ParseFailure)?;
+        let explicit_scope = npm_scope(dependency);
+        let scope = if explicit_scope == "unknown" {
+            inherited_scope
+        } else {
+            explicit_scope
+        };
         if let Some(version) = item.get("version").and_then(JsonValue::as_str) {
             let name = item.get("name").and_then(JsonValue::as_str).unwrap_or(key);
             push_package(
@@ -176,9 +190,12 @@ fn parse_npm_v1_dependencies(
                 Some(version),
                 "lockfile",
             );
+            if let Some(package) = packages.last_mut() {
+                package.dependency_scope = scope;
+            }
         }
         if let Some(children) = item.get("dependencies") {
-            parse_npm_v1_dependencies(children, packages)?;
+            parse_npm_v1_dependencies(children, packages, scope)?;
         }
     }
     Ok(())
@@ -187,6 +204,14 @@ fn parse_npm_v1_dependencies(
 fn npm_name_from_node_modules_path(path: &str) -> Option<&str> {
     let suffix = path.rsplit_once("node_modules/")?.1;
     (!suffix.is_empty() && !suffix.contains("/node_modules/")).then_some(suffix)
+}
+
+fn npm_scope(item: &JsonValue) -> &'static str {
+    match item.get("dev").and_then(JsonValue::as_bool) {
+        Some(true) => "development",
+        Some(false) => "runtime",
+        None => "unknown",
+    }
 }
 
 fn parse_pnpm_lock(contents: &str) -> Result<Vec<ParsedPackage>, ParseFailure> {
@@ -213,6 +238,12 @@ fn parse_pnpm_lock(contents: &str) -> Result<Vec<ParsedPackage>, ParseFailure> {
                     Some(&version),
                     "lockfile",
                 );
+                if let Some(package) = packages.last_mut() {
+                    package.dependency_scope = item
+                        .get("dev")
+                        .and_then(YamlValue::as_bool)
+                        .map_or("unknown", |dev| if dev { "development" } else { "runtime" });
+                }
             }
         }
     } else if mapping.contains_key(YamlValue::String("importers".to_owned())) {
@@ -281,6 +312,7 @@ fn parse_yarn_lock(contents: &str) -> Result<Vec<ParsedPackage>, ParseFailure> {
                 name: name.to_owned(),
                 version: Some(entry.version.to_owned()),
                 source_type: "lockfile",
+                dependency_scope: "unknown",
             }
         })
         .collect())
@@ -297,6 +329,7 @@ fn parse_bun_lock(contents: &str) -> Result<(Vec<ParsedPackage>, bool), ParseFai
             .and_then(JsonValue::as_object)
             .ok_or(ParseFailure)?;
         let mut packages = Vec::new();
+        let mut package_keys = Vec::new();
         let mut needs_review = false;
         for (key, item) in entries {
             if let Some(locator) = item
@@ -331,6 +364,7 @@ fn parse_bun_lock(contents: &str) -> Result<(Vec<ParsedPackage>, bool), ParseFai
                     Some(version),
                     "lockfile",
                 );
+                package_keys.push(key.clone());
             } else if let Some(version) = item.get("version").and_then(JsonValue::as_str) {
                 if key.contains("node_modules/") && is_npm_version(version) {
                     if let Some(name) = item
@@ -345,6 +379,7 @@ fn parse_bun_lock(contents: &str) -> Result<(Vec<ParsedPackage>, bool), ParseFai
                             Some(version),
                             "lockfile",
                         );
+                        package_keys.push(key.clone());
                     } else {
                         needs_review = true;
                     }
@@ -356,6 +391,16 @@ fn parse_bun_lock(contents: &str) -> Result<(Vec<ParsedPackage>, bool), ParseFai
             } else if root.get("packages").is_some() {
                 needs_review = true;
             }
+        }
+        let (runtime, development) = bun_dependency_reachability(&value);
+        for (package, key) in packages.iter_mut().zip(package_keys) {
+            package.dependency_scope = if runtime.contains(&key) {
+                "runtime"
+            } else if development.contains(&key) {
+                "development"
+            } else {
+                "unknown"
+            };
         }
         return Ok((packages, needs_review));
     }
@@ -377,11 +422,88 @@ fn parse_bun_lock(contents: &str) -> Result<(Vec<ParsedPackage>, bool), ParseFai
                     name: name.to_owned(),
                     version: Some(entry.version.to_owned()),
                     source_type: "lockfile",
+                    dependency_scope: "unknown",
                 }
             })
             .collect(),
         false,
     ))
+}
+
+fn bun_dependency_reachability(value: &JsonValue) -> (HashSet<String>, HashSet<String>) {
+    let mut graph = HashMap::<String, Vec<String>>::new();
+    if let Some(entries) = value.get("packages").and_then(JsonValue::as_object) {
+        let keys = entries.keys().cloned().collect::<HashSet<_>>();
+        for (key, item) in entries {
+            let metadata = item
+                .as_array()
+                .and_then(|items| items.iter().skip(1).find(|item| item.is_object()))
+                .or_else(|| item.is_object().then_some(item));
+            graph.entry(key.clone()).or_default().extend(
+                ["dependencies", "optionalDependencies", "peerDependencies"]
+                    .into_iter()
+                    .filter_map(|section| metadata?.get(section)?.as_object())
+                    .flat_map(|deps| deps.keys())
+                    .filter_map(|name| bun_resolve_key(&keys, Some(key), name)),
+            );
+        }
+        let mut runtime_roots = Vec::new();
+        let mut development_roots = Vec::new();
+        if let Some(workspaces) = value.get("workspaces").and_then(JsonValue::as_object) {
+            for workspace in workspaces.values() {
+                for section in ["dependencies", "optionalDependencies", "peerDependencies"] {
+                    if let Some(deps) = workspace.get(section).and_then(JsonValue::as_object) {
+                        runtime_roots.extend(
+                            deps.keys()
+                                .filter_map(|name| bun_resolve_key(&keys, None, name)),
+                        );
+                    }
+                }
+                if let Some(deps) = workspace
+                    .get("devDependencies")
+                    .and_then(JsonValue::as_object)
+                {
+                    development_roots.extend(
+                        deps.keys()
+                            .filter_map(|name| bun_resolve_key(&keys, None, name)),
+                    );
+                }
+            }
+        }
+        return (
+            reachable_packages(runtime_roots, &graph),
+            reachable_packages(development_roots, &graph),
+        );
+    }
+    (HashSet::new(), HashSet::new())
+}
+
+fn bun_resolve_key(keys: &HashSet<String>, parent: Option<&str>, name: &str) -> Option<String> {
+    let mut prefix = parent;
+    while let Some(current) = prefix {
+        let candidate = format!("{current}/{name}");
+        if keys.contains(&candidate) {
+            return Some(candidate);
+        }
+        prefix = current
+            .rsplit_once('/')
+            .map(|(ancestor, _)| ancestor)
+            .filter(|ancestor| keys.contains(*ancestor));
+    }
+    keys.contains(name).then(|| name.to_owned())
+}
+
+fn reachable_packages(roots: Vec<String>, graph: &HashMap<String, Vec<String>>) -> HashSet<String> {
+    let mut visited = HashSet::new();
+    let mut queue = VecDeque::from(roots);
+    while let Some(name) = queue.pop_front() {
+        if visited.insert(name.clone())
+            && let Some(dependencies) = graph.get(&name)
+        {
+            queue.extend(dependencies.iter().cloned());
+        }
+    }
+    visited
 }
 
 fn split_bun_locator(locator: &str) -> Option<(&str, &str)> {
@@ -519,6 +641,23 @@ fn parse_poetry_lock(contents: &str) -> Result<Vec<ParsedPackage>, ParseFailure>
             Some(version),
             "lockfile",
         );
+        if let Some(package) = packages.last_mut() {
+            let category = item.get("category").and_then(toml::Value::as_str);
+            let groups = item.get("groups").and_then(toml::Value::as_array);
+            package.dependency_scope = if category == Some("dev")
+                || groups.is_some_and(|groups| {
+                    !groups.is_empty() && groups.iter().all(|group| group.as_str() != Some("main"))
+                }) {
+                "development"
+            } else if category == Some("main")
+                || groups
+                    .is_some_and(|groups| groups.iter().any(|group| group.as_str() == Some("main")))
+            {
+                "runtime"
+            } else {
+                "unknown"
+            };
+        }
     }
     Ok(packages)
 }
@@ -682,6 +821,7 @@ fn parse_cargo_lock(contents: &str) -> Result<Vec<ParsedPackage>, ParseFailure> 
             name: package.name.to_string(),
             version: Some(package.version.to_string()),
             source_type: "lockfile",
+            dependency_scope: "unknown",
         })
         .collect())
 }
@@ -725,12 +865,93 @@ fn push_package(
         name: name.to_owned(),
         version: version.map(str::to_owned),
         source_type,
+        dependency_scope: "unknown",
     });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_package_lock, parse_pnpm_lock, parse_requirement_line};
+    use super::{
+        parse_bun_lock, parse_package_lock, parse_pnpm_lock, parse_poetry_lock,
+        parse_requirement_line,
+    };
+
+    #[test]
+    fn scopes_only_proven_development_dependencies() {
+        let npm = parse_package_lock(r#"{"packages":{"":{},"node_modules/dev":{"version":"1.0.0","dev":true},"node_modules/run":{"version":"1.0.0","dev":false},"node_modules/uncertain":{"version":"1.0.0"}}}"#).unwrap();
+        assert_eq!(
+            npm.iter()
+                .find(|item| item.name == "dev")
+                .unwrap()
+                .dependency_scope,
+            "development"
+        );
+        assert_eq!(
+            npm.iter()
+                .find(|item| item.name == "run")
+                .unwrap()
+                .dependency_scope,
+            "runtime"
+        );
+        assert_eq!(
+            npm.iter()
+                .find(|item| item.name == "uncertain")
+                .unwrap()
+                .dependency_scope,
+            "unknown"
+        );
+
+        let pnpm = parse_pnpm_lock(
+            "packages:\n  /dev@1.0.0:\n    dev: true\n  /run@1.0.0:\n    dev: false\n",
+        )
+        .unwrap();
+        assert_eq!(pnpm[0].dependency_scope, "development");
+        assert_eq!(pnpm[1].dependency_scope, "runtime");
+
+        let poetry = parse_poetry_lock("[[package]]\nname = 'dev'\nversion = '1.0.0'\ngroups = ['dev']\n[[package]]\nname = 'run'\nversion = '1.0.0'\ngroups = ['main']\n").unwrap();
+        assert_eq!(poetry[0].dependency_scope, "development");
+        assert_eq!(poetry[1].dependency_scope, "runtime");
+    }
+
+    #[test]
+    fn bun_scope_follows_dependency_graph_and_runtime_wins() {
+        let fixture = r#"{"workspaces":{"":{"dependencies":{"run":"1"},"devDependencies":{"tool":"1"}}},"packages":{"run":["run@1.0.0","",{"dependencies":{"shared":"1"}}],"tool":["tool@1.0.0","",{"dependencies":{"dev-child":"1","shared":"1"}}],"shared":["shared@1.0.0","",{}],"dev-child":["dev-child@1.0.0","",{}],"orphan":["orphan@1.0.0","",{}]}}"#;
+        let (packages, _) = parse_bun_lock(fixture).unwrap();
+        let scope = |name| {
+            packages
+                .iter()
+                .find(|item| item.name == name)
+                .unwrap()
+                .dependency_scope
+        };
+        assert_eq!(scope("run"), "runtime");
+        assert_eq!(scope("shared"), "runtime");
+        assert_eq!(scope("tool"), "development");
+        assert_eq!(scope("dev-child"), "development");
+        assert_eq!(scope("orphan"), "unknown");
+    }
+
+    #[test]
+    fn bun_nested_versions_keep_separate_scopes() {
+        let fixture = r#"{"workspaces":{"":{"dependencies":{"app":"1"},"devDependencies":{"tool":"1"}}},"packages":{"app":["app@1.0.0","",{"dependencies":{"tar":"^7"}}],"tool":["tool@1.0.0","",{"dependencies":{"tar":"^6"}}],"tar":["tar@7.0.0","",{}],"tool/tar":["tar@6.0.0","",{}]}}"#;
+        let (packages, _) = parse_bun_lock(fixture).unwrap();
+        assert_eq!(
+            packages
+                .iter()
+                .find(|item| item.version.as_deref() == Some("7.0.0"))
+                .unwrap()
+                .dependency_scope,
+            "runtime"
+        );
+        assert_eq!(
+            packages
+                .iter()
+                .find(|item| item.version.as_deref() == Some("6.0.0"))
+                .unwrap()
+                .dependency_scope,
+            "development"
+        );
+    }
 
     #[test]
     fn parses_npm_lockfile_v1_nested_dependencies() {

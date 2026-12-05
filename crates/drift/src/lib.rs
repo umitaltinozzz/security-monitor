@@ -512,6 +512,7 @@ fn observe_package_record(package: &PackageRecord, index: usize) -> PackageObser
         name: package.name.clone(),
         version: package.version.clone(),
         source_type: format!("agent_{:?}", package.source).to_ascii_lowercase(),
+        dependency_scope: "unknown".to_owned(),
         evidence_paths: package.evidence_path.iter().cloned().collect(),
     };
     observe_inventory_component(component)

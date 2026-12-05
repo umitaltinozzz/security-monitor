@@ -117,6 +117,7 @@ fn component(name: &str, version: Option<&str>, ecosystem: &str) -> InventoryCom
         name: name.to_owned(),
         version: version.map(str::to_owned),
         source_type: "lockfile".to_owned(),
+        dependency_scope: "unknown".to_owned(),
         evidence_paths: vec!["package-lock.json".to_owned()],
     }
 }

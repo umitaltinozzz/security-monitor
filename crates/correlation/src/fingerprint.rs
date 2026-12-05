@@ -49,11 +49,6 @@ pub fn finding_fingerprint(
         "version",
         input.component.version.as_deref().map(str::trim),
     );
-    let location = input
-        .evidence
-        .and_then(|evidence| evidence.file_path_redacted.as_deref())
-        .and_then(normalize_relative_location);
-    field(&mut digest, "location", location.as_deref());
     let hex = digest
         .finalize()
         .iter()
@@ -74,24 +69,4 @@ fn field(digest: &mut Sha256, name: &str, value: Option<&str>) {
         }
         None => digest.update([0]),
     }
-}
-
-fn normalize_relative_location(path: &str) -> Option<String> {
-    let path = path.trim().replace('\\', "/");
-    if path.is_empty()
-        || path.starts_with('/')
-        || path.contains(':')
-        || path.chars().any(char::is_control)
-    {
-        return None;
-    }
-    let mut segments = Vec::new();
-    for segment in path.split('/') {
-        match segment {
-            "" | "." => {}
-            ".." => return None,
-            segment => segments.push(segment),
-        }
-    }
-    (!segments.is_empty()).then(|| segments.join("/"))
 }

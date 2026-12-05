@@ -15,6 +15,8 @@ secmon scan <path> [--format table|json|sarif] [--fail-on critical|high|medium|l
 
 The CLI scan uses the Quick profile with local inventory parsers and cached advisory data; it does not launch external scanner processes. A missing or stale cache, incomplete inventory, or unknown evidence stays `needs_review`; it is not reported as clean. `--offline` disables public-data requests. JSON and SARIF output is validated against its vendored schema before it is written.
 
+OSV records with a `withdrawn` timestamp are omitted. Advisory aliases and GitHub duplicate links resolve to one finding per component version and project, while the finding retains every lockfile evidence path and the highest supplied severity. The JSON finding retains `advisory_id` and adds `advisory_ids` (canonical ID and aliases); both JSON component objects and SARIF result properties add `dependency_scope` (`runtime`, `development`, or `unknown`). SARIF result properties also add `advisory_ids`. Proven development scope lowers the priority score by 8 and adds `dependency_scope_development` to JSON `priority_reasons`; unknown scope does not lower priority. These fields are additive to report version 1.
+
 `--fail-on` selects the minimum finding severity that returns exit code `2`. Incomplete or unverified results return `3`; successful verification returns `0`. Invalid input or operational failures return `1`.
 
 ## Export a report

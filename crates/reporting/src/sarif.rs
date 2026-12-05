@@ -82,6 +82,10 @@ pub(super) fn sarif_report(snapshot: &ReportSnapshot) -> Value {
                     component.and_then(|item| item.version.as_deref()).unwrap_or("unknown version"), verification_text(snapshot.verification))},
                 "partialFingerprints":{"securityMonitorFindingId":finding.id},
                 "properties":{"status":finding_status(&finding.status),"repo_status":finding.repo_status,"production_status":finding.production_status,
+                    "dependency_scope":component.map_or("unknown", |item| item.dependency_scope.as_str()),
+                    "advisory_ids":advisory.map_or_else(|| vec![finding.advisory_id.clone()], |item| {
+                        let mut ids = vec![item.canonical_id.clone()]; ids.extend(item.aliases.iter().cloned()); ids.sort(); ids.dedup(); ids
+                    }),
                     "verification":verification_text(snapshot.verification),"priority_score":finding.priority_score}});
             if !locations.is_empty() {
                 result["locations"] = json!(locations);

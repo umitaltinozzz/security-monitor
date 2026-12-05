@@ -16,7 +16,13 @@ pub struct InventoryComponent {
     pub name: String,
     pub version: Option<String>,
     pub source_type: String,
+    #[serde(default = "unknown_scope")]
+    pub dependency_scope: String,
     pub evidence_paths: Vec<String>,
+}
+
+fn unknown_scope() -> String {
+    "unknown".to_owned()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

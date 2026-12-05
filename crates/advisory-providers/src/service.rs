@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -160,7 +160,7 @@ impl AdvisoryService {
         }
 
         let database_records = self.database.repository::<Advisory>().list().await?;
-        let mut merger = AdvisoryMerger::new(database_records);
+        let mut withdrawn_ids = BTreeSet::new();
 
         let osv_root = self.cache_root.join("osv");
         let updater = OsvDatabaseUpdater::new(self.http.clone());
@@ -211,6 +211,7 @@ impl AdvisoryService {
             let directory = osv_root.join(slug);
             match OsvDatabase::open(&directory) {
                 Ok(database) => {
+                    withdrawn_ids.extend(database.withdrawn_ids().iter().cloned());
                     for component in inventory
                         .components
                         .iter()
@@ -237,6 +238,25 @@ impl AdvisoryService {
                 }
             }
         }
+
+        if !withdrawn_ids.is_empty() {
+            let findings = self.database.repository::<security_monitor_core::Finding>();
+            for finding in findings.list().await? {
+                if withdrawn_ids.contains(&finding.advisory_id) {
+                    let _ = findings.delete(&finding.id).await?;
+                }
+            }
+            let advisories = self.database.repository::<Advisory>();
+            for id in &withdrawn_ids {
+                let _ = advisories.delete(id).await?;
+            }
+            discovered.retain(|advisory| !withdrawn_ids.contains(&advisory.canonical_id));
+        }
+        let mut merger = AdvisoryMerger::new(
+            database_records
+                .into_iter()
+                .filter(|advisory| !withdrawn_ids.contains(&advisory.canonical_id)),
+        );
 
         let kev_path = self.cache_root.join("kev/catalog.json");
         let kev_provider = KevProvider::new(self.http.clone());

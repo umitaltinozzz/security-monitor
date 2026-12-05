@@ -1127,6 +1127,7 @@ mod debian_version_tests {
                 name: "widget".to_owned(),
                 version: Some("2.3.0".to_owned()),
                 source_type: "lockfile".to_owned(),
+                dependency_scope: "unknown".to_owned(),
                 evidence_paths: vec!["package-lock.json".to_owned()],
             }],
             project_roots: Vec::new(),

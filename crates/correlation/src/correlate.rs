@@ -112,7 +112,7 @@ pub fn correlate(
             let mut priority_context = context.priority.clone();
             priority_context.fix_available |=
                 candidate.fix_version.is_some() || !advisory.fixed_versions.is_empty();
-            let priority = calculate_priority(
+            let mut priority = calculate_priority(
                 &PriorityInput {
                     cvss: advisory.cvss,
                     severity: advisory.severity.clone(),
@@ -123,6 +123,12 @@ pub fn correlate(
                 },
                 evaluated_at,
             )?;
+            if context.component.dependency_scope == "development" {
+                priority.score = priority.score.saturating_sub(8);
+                priority
+                    .reasons
+                    .push("dependency_scope_development".to_owned());
+            }
             let evidence = evidence_for(&context.instance.evidence);
             let evidence = if evidence.is_empty() {
                 vec![None]
@@ -143,7 +149,11 @@ pub fn correlate(
                     evidence: sanitized_evidence.as_ref(),
                 })?;
                 let id = format!("finding-{}", fingerprint.trim_start_matches("sha256:"));
-                let evidence_id = format!("evidence-{}", fingerprint.trim_start_matches("sha256:"));
+                let evidence_id = format!(
+                    "evidence-{}-{}",
+                    fingerprint.trim_start_matches("sha256:"),
+                    evidence_path_digest(sanitized_evidence.as_ref())
+                );
                 let finding_id = id.clone();
                 let mut reasons = priority.reasons.clone();
                 if let Some(reason) = freshness_reason {
@@ -194,8 +204,20 @@ pub fn correlate(
         }
     }
     results.sort_by(|left, right| left.finding.fingerprint.cmp(&right.finding.fingerprint));
-    results.dedup_by(|left, right| left.finding.fingerprint == right.finding.fingerprint);
+    results.dedup_by(|left, right| left.evidence.id == right.evidence.id);
     Ok(results)
+}
+
+fn evidence_path_digest(evidence: Option<&ComponentEvidence>) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = evidence
+        .and_then(|item| item.file_path_redacted.as_deref())
+        .unwrap_or("");
+    let digest = Sha256::digest(bytes.as_bytes());
+    digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn purl_version_matches_component(component: &Component) -> bool {
@@ -255,20 +277,33 @@ pub async fn correlate_and_persist(
     let findings = database.repository::<Finding>();
     let evidence = database.repository::<FindingEvidence>();
     let existing_findings = findings.list().await?;
+    let merged = AliasMerger::new(advisories.iter().cloned()).into_records();
     for record in &correlated {
         if let Some(existing) = findings.get(&record.finding.id).await? {
             let mut updated = record.finding.clone();
             apply_preserved_finding_state(&mut updated, &existing, evaluated_at);
             findings.update(&updated).await?;
-        } else if let Some(rekeyed) = existing_findings.iter().find(|candidate| {
-            candidate.id != record.finding.id
-                && candidate.advisory_id == record.finding.advisory_id
-                && candidate.component_instance_id == record.finding.component_instance_id
-        }) {
+        } else if let Some(rekeyed) = existing_findings
+            .iter()
+            .filter(|candidate| {
+                candidate.id != record.finding.id
+                    && candidate.component_instance_id == record.finding.component_instance_id
+                    && merged.iter().any(|advisory| {
+                        advisory.canonical_id == record.finding.advisory_id
+                            && (candidate.advisory_id == advisory.canonical_id
+                                || advisory.aliases.contains(&candidate.advisory_id))
+                    })
+            })
+            .max_by_key(|candidate| {
+                (
+                    has_active_user_disposition(candidate, evaluated_at),
+                    candidate.created_at,
+                )
+            })
+        {
             let mut updated = record.finding.clone();
             apply_preserved_finding_state(&mut updated, rekeyed, evaluated_at);
             findings.create(&updated).await?;
-            let _ = findings.delete(&rekeyed.id).await?;
         } else {
             findings.create(&record.finding).await?;
         }
@@ -276,6 +311,21 @@ pub async fn correlate_and_persist(
             evidence.update(&record.evidence).await?;
         } else {
             evidence.create(&record.evidence).await?;
+        }
+    }
+    let current_ids = correlated
+        .iter()
+        .map(|record| record.finding.id.as_str())
+        .collect::<BTreeSet<_>>();
+    let scoped_instances = components
+        .iter()
+        .map(|context| context.instance.id.as_str())
+        .collect::<BTreeSet<_>>();
+    for old in existing_findings {
+        if scoped_instances.contains(old.component_instance_id.as_str())
+            && !current_ids.contains(old.id.as_str())
+        {
+            let _ = findings.delete(&old.id).await?;
         }
     }
     Ok(correlated)
@@ -414,6 +464,7 @@ fn inventory_for(context: &CorrelationComponent) -> Inventory {
             name: context.component.name.clone(),
             version: context.component.version.clone(),
             source_type: context.component.source_type.clone(),
+            dependency_scope: context.component.dependency_scope.clone(),
             evidence_paths,
         }],
         project_roots: Vec::new(),
