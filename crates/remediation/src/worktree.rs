@@ -397,10 +397,7 @@ fn has_git_filter_attributes(root: &Path, git_dir: &Path) -> Result<bool, Remedi
         }
     }
     let info_attributes = git_dir.join("info").join("attributes");
-    if info_attributes.exists() && file_has_filter_attribute(&info_attributes)? {
-        return Ok(true);
-    }
-    Ok(false)
+    Ok(info_attributes.exists() && file_has_filter_attribute(&info_attributes)?)
 }
 
 fn file_has_filter_attribute(path: &Path) -> Result<bool, RemediationError> {
