@@ -26,6 +26,8 @@ export function Onboarding() {
   const [busy, setBusy] = useState(false);
   const [installingEngine, setInstallingEngine] = useState<string | null>(null);
   const [updatingAdvisories, setUpdatingAdvisories] = useState(false);
+  const [advancing, setAdvancing] = useState(false);
+  const [savingLanguage, setSavingLanguage] = useState(false);
   const titles = [
     "privacyTitle",
     "scannerTitle",
@@ -54,17 +56,23 @@ export function Onboarding() {
     onComplete();
   }
   async function next(skip = false) {
-    if (step === 3 && path.trim() && !skip && data.projects.length === 0) {
-      const project = await addProject(path.trim());
-      if (!project) return;
-      await startScan(project, "quick");
+    if (advancing) return;
+    setAdvancing(true);
+    try {
+      if (step === 3 && path.trim() && !skip && data.projects.length === 0) {
+        const project = await addProject(path.trim());
+        if (!project) return;
+        await startScan(project, "quick");
+      }
+      setCompletedSteps((current) => ({
+        ...current,
+        [step]: skip || (step === 3 && !path.trim()) ? "skipped" : "continued",
+      }));
+      if (step >= titles.length - 1) await complete();
+      else setStep((current) => current + 1);
+    } finally {
+      setAdvancing(false);
     }
-    setCompletedSteps((current) => ({
-      ...current,
-      [step]: skip || (step === 3 && !path.trim()) ? "skipped" : "continued",
-    }));
-    if (step >= titles.length - 1) await complete();
-    else setStep((current) => current + 1);
   }
   async function checkScanners() {
     setBusy(true);
@@ -115,18 +123,23 @@ export function Onboarding() {
   return (
     <main className="onboarding-shell">
       <header className="onboarding-header">
-        <a className="brand" href="#setup">
+        <span className="brand">
           <span className="brand-mark" aria-hidden="true" />
           {t("appName")}
-        </a>
+        </span>
         <button
           className="button quiet"
           aria-label={t("languageToggleLabel")}
-          onClick={() =>
-            void saveSettings({ ...data.settings, language: language === "en" ? "tr" : "en" })
-          }
+          disabled={savingLanguage}
+          onClick={() => {
+            setSavingLanguage(true);
+            void saveSettings({
+              ...data.settings,
+              language: language === "en" ? "tr" : "en",
+            }).finally(() => setSavingLanguage(false));
+          }}
         >
-          {language === "en" ? "TR" : "EN"}
+          {t("languageToggleShort")}
         </button>
       </header>
       <section className="onboarding-card panel" aria-labelledby="onboarding-title">
@@ -243,7 +256,8 @@ export function Onboarding() {
                               className="button secondary"
                               disabled={
                                 !data.settings.public_downloads_enabled ||
-                                installingEngine === scanner.engine
+                                installingEngine !== null ||
+                                busy
                               }
                               onClick={() => void installScanner(scanner.engine)}
                             >
@@ -313,8 +327,11 @@ export function Onboarding() {
                 <span className="tag unverified">{t("common.optional")}</span>
               </div>
             )}
-            {notice?.kind === "error" && (
-              <p role="alert" className="form-error">
+            {notice && (
+              <p
+                role={notice.kind === "error" ? "alert" : "status"}
+                className={notice.kind === "error" ? "form-error" : "notice success"}
+              >
                 {notice.message}
               </p>
             )}
@@ -323,16 +340,25 @@ export function Onboarding() {
                 <button
                   type="button"
                   className="button secondary"
+                  disabled={advancing}
                   onClick={() => setStep((current) => Math.max(0, current - 1))}
                 >
                   {t("actions.back")}
                 </button>
               )}
-              <button className="button quiet" onClick={() => void next(true)}>
+              <button className="button quiet" disabled={advancing} onClick={() => void next(true)}>
                 {t("actions.skip")}
               </button>
-              <button className="button primary" onClick={() => void next(false)}>
-                {step === titles.length - 1 ? t("actions.finish") : t("actions.continue")}
+              <button
+                className="button primary"
+                disabled={advancing}
+                onClick={() => void next(false)}
+              >
+                {advancing
+                  ? t("common.loading")
+                  : step === titles.length - 1
+                    ? t("actions.finish")
+                    : t("actions.continue")}
               </button>
             </div>
           </article>

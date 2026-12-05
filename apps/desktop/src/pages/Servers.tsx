@@ -12,7 +12,7 @@ import { MemoryNotes } from "../MemoryNotes";
 import { useWorkspace } from "../WorkspaceContext";
 import { date, isFresh, safeError } from "../utils";
 export function Servers() {
-  const { data, t, refresh, setNotice } = useWorkspace();
+  const { data, t, refresh, setNotice, focusServerId, setFocusServerId } = useWorkspace();
   const [input, setInput] = useState({
     alias: "",
     hostname: "",
@@ -29,6 +29,17 @@ export function Servers() {
     authorized_keys_line: string;
   } | null>(null);
   const [approvedAsset, setApprovedAsset] = useState<string | null>(null);
+  const [inspecting, setInspecting] = useState(false);
+  const [pairingBusy, setPairingBusy] = useState(false);
+  const [loadingHosts, setLoadingHosts] = useState(false);
+  const [collectingAssetId, setCollectingAssetId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!focusServerId) return;
+    const card = document.getElementById(`server-${focusServerId}`);
+    card?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    card?.focus();
+    setFocusServerId(null);
+  }, [focusServerId, setFocusServerId]);
   const [hosts, setHosts] = useState<
     {
       alias: string;
@@ -58,15 +69,19 @@ export function Servers() {
     };
   }, [data.assets]);
   async function inspect() {
+    setInspecting(true);
     try {
       setFingerprint(await api.inspectHost(input));
       setConfirmed(false);
     } catch (error) {
       setNotice({ kind: "error", message: safeError(error, t) });
+    } finally {
+      setInspecting(false);
     }
   }
   async function pair(event: FormEvent) {
     event.preventDefault();
+    setPairingBusy(true);
     try {
       const result = await api.pairServer(input, fingerprint, confirmed, t("servers.deviceLabel"));
       setPairing({
@@ -77,9 +92,12 @@ export function Servers() {
       refresh(["assets", "links", "audit"]);
     } catch (error) {
       setNotice({ kind: "error", message: safeError(error, t) });
+    } finally {
+      setPairingBusy(false);
     }
   }
   async function collect(assetId: string) {
+    setCollectingAssetId(assetId);
     try {
       const result = await api.collectServer(assetId, true);
       setNotice({
@@ -90,6 +108,8 @@ export function Servers() {
       refresh(["assets", "findings", "audit"]);
     } catch (error) {
       setNotice({ kind: "error", message: safeError(error, t) });
+    } finally {
+      setCollectingAssetId(null);
     }
   }
   async function unpair(assetId: string, deleteHistory: boolean): Promise<boolean> {
@@ -164,12 +184,21 @@ export function Servers() {
             </label>
           </div>
           <div className="button-row">
-            <button className="button secondary" type="button" onClick={() => void inspect()}>
-              {t("actions.inspectHost")}
+            <button
+              className="button secondary"
+              type="button"
+              disabled={inspecting || pairingBusy}
+              onClick={() => void inspect()}
+            >
+              {inspecting ? t("common.loading") : t("actions.inspectHost")}
             </button>
             {fingerprint && (
-              <button className="button primary" type="submit" disabled={!confirmed}>
-                {t("actions.createKey")}
+              <button
+                className="button primary"
+                type="submit"
+                disabled={!confirmed || pairingBusy || inspecting}
+              >
+                {pairingBusy ? t("common.loading") : t("actions.createKey")}
               </button>
             )}
           </div>
@@ -206,15 +235,20 @@ export function Servers() {
           <h2>{t("servers.sshConfig")}</h2>
           <button
             className="button secondary"
+            disabled={loadingHosts}
             onClick={async () => {
+              setLoadingHosts(true);
               try {
                 setHosts(await api.sshHosts());
-              } catch {
+              } catch (error) {
                 setHosts([]);
+                setNotice({ kind: "error", message: safeError(error, t) });
+              } finally {
+                setLoadingHosts(false);
               }
             }}
           >
-            {t("actions.retry")}
+            {loadingHosts ? t("common.loading") : t("actions.retry")}
           </button>
         </div>
         <p>{t("servers.noHosts")}</p>
@@ -263,7 +297,12 @@ export function Servers() {
                     ? "succeeded"
                     : "partial";
               return (
-                <article className="panel project-card" key={asset.id}>
+                <article
+                  className="panel project-card"
+                  id={`server-${asset.id}`}
+                  tabIndex={-1}
+                  key={asset.id}
+                >
                   <div className="project-card-head">
                     <div>
                       <h2>{asset.hostname_alias}</h2>
@@ -364,10 +403,20 @@ export function Servers() {
                       {approvedAsset === asset.id ? (
                         <div className="approval-box">
                           <p>{t("servers.transferWarning")}</p>
-                          <button className="button primary" onClick={() => void collect(asset.id)}>
-                            {t("actions.approveAndCollect")}
+                          <button
+                            className="button primary"
+                            disabled={collectingAssetId !== null}
+                            onClick={() => void collect(asset.id)}
+                          >
+                            {collectingAssetId === asset.id
+                              ? t("common.loading")
+                              : t("actions.approveAndCollect")}
                           </button>
-                          <button className="button quiet" onClick={() => setApprovedAsset(null)}>
+                          <button
+                            className="button quiet"
+                            disabled={collectingAssetId !== null}
+                            onClick={() => setApprovedAsset(null)}
+                          >
                             {t("actions.cancel")}
                           </button>
                         </div>

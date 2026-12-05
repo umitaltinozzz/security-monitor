@@ -9,6 +9,7 @@ import type { Project } from "./generated/Project";
 import type { WorkspaceData } from "./api";
 import { api } from "./api";
 import { MemoryNotes } from "./MemoryNotes";
+import { safeError } from "./utils";
 
 type T = (key: string) => string;
 type Notice = { message: string; kind: "error" | "success" } | null;
@@ -38,6 +39,11 @@ export function AiSettingsPanel({
   const [showProviderForm, setShowProviderForm] = useState(false);
   const [toolCalling, setToolCalling] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [settingsBusy, setSettingsBusy] = useState(false);
+  const [projectBusyIds, setProjectBusyIds] = useState<Record<string, boolean>>({});
+  const [memoryBusy, setMemoryBusy] = useState(false);
+  const [memoryVersion, setMemoryVersion] = useState(0);
+  const [budgetDrafts, setBudgetDrafts] = useState<Record<string, string>>({});
   const [retentionDays, setRetentionDays] = useState(180);
   const tierOptions: AiTier[] = ["triage", "analysis", "patch"];
   const toolOptions = [
@@ -95,8 +101,8 @@ export function AiSettingsPanel({
       resetForm();
       setNotice({ kind: "success", message: t("ai.providerSaved") });
       await load();
-    } catch {
-      setNotice({ kind: "error", message: t("error.invalid_input") });
+    } catch (error) {
+      setNotice({ kind: "error", message: safeError(error, t) });
     } finally {
       setBusy(false);
     }
@@ -174,16 +180,20 @@ export function AiSettingsPanel({
   }
 
   async function saveSettings(next: AiSettings) {
+    setSettingsBusy(true);
     try {
       await api.saveAiSettings(next);
       setConfiguration((current) => (current ? { ...current, settings: next } : current));
       setNotice({ kind: "success", message: t("ai.settingsSaved") });
-    } catch {
-      setNotice({ kind: "error", message: t("error.invalid_input") });
+    } catch (error) {
+      setNotice({ kind: "error", message: safeError(error, t) });
+    } finally {
+      setSettingsBusy(false);
     }
   }
 
   async function exportMemoryArchive() {
+    setMemoryBusy(true);
     try {
       const archive = await api.exportMemories();
       const url = URL.createObjectURL(
@@ -196,6 +206,8 @@ export function AiSettingsPanel({
       URL.revokeObjectURL(url);
     } catch {
       setNotice({ kind: "error", message: t("ai.memoryExportFailed") });
+    } finally {
+      setMemoryBusy(false);
     }
   }
 
@@ -203,6 +215,7 @@ export function AiSettingsPanel({
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = "";
     if (!file) return;
+    setMemoryBusy(true);
     try {
       const archive = JSON.parse(await file.text()) as MemoryArchive;
       const imported = await api.importMemories(archive);
@@ -210,25 +223,33 @@ export function AiSettingsPanel({
         kind: "success",
         message: t("ai.memoryImported").replace("{count}", String(imported)),
       });
+      setMemoryVersion((current) => current + 1);
     } catch {
       setNotice({ kind: "error", message: t("ai.memoryImportFailed") });
+    } finally {
+      setMemoryBusy(false);
     }
   }
 
   async function clearMemories() {
     if (!window.confirm(t("ai.memoryClearConfirm"))) return;
+    setMemoryBusy(true);
     try {
       const count = await api.deleteAllMemories();
       setNotice({
         kind: "success",
         message: t("ai.memoryDeletedAll").replace("{count}", String(count)),
       });
+      setMemoryVersion((current) => current + 1);
     } catch {
       setNotice({ kind: "error", message: t("error.storage_unavailable") });
+    } finally {
+      setMemoryBusy(false);
     }
   }
 
   async function setProjectProviders(project: Project, providerId: string, enabled: boolean) {
+    setProjectBusyIds((current) => ({ ...current, [project.id]: true }));
     const ids = enabled
       ? [...new Set([...project.allowed_ai_providers, providerId])]
       : project.allowed_ai_providers.filter((id) => id !== providerId);
@@ -236,8 +257,10 @@ export function AiSettingsPanel({
       await api.setProjectAiProviders(project.id, ids);
       refreshProjects();
       setNotice({ kind: "success", message: t("ai.projectPermissionsSaved") });
-    } catch {
-      setNotice({ kind: "error", message: t("error.storage_unavailable") });
+    } catch (error) {
+      setNotice({ kind: "error", message: safeError(error, t) });
+    } finally {
+      setProjectBusyIds((current) => ({ ...current, [project.id]: false }));
     }
   }
 
@@ -279,17 +302,46 @@ export function AiSettingsPanel({
   }
   function saveBudget(field: "daily_total_usd" | "monthly_total_usd", value: string) {
     const numberValue = value === "" ? null : Number(value);
+    if (numberValue !== null && (!Number.isFinite(numberValue) || numberValue < 0)) {
+      setNotice({ kind: "error", message: t("error.invalid_input") });
+      setBudgetDrafts((current) => {
+        const next = { ...current };
+        delete next[field];
+        return next;
+      });
+      return;
+    }
     void saveSettings({ ...aiSettings, budget: { ...aiSettings.budget, [field]: numberValue } });
+    setBudgetDrafts((current) => {
+      const next = { ...current };
+      delete next[field];
+      return next;
+    });
   }
   function saveProviderBudget(
     providerId: string,
     field: "daily_by_provider_usd" | "monthly_by_provider_usd",
     value: string,
   ) {
+    const draftKey = `${field}:${providerId}`;
+    if (value !== "" && (!Number.isFinite(Number(value)) || Number(value) < 0)) {
+      setNotice({ kind: "error", message: t("error.invalid_input") });
+      setBudgetDrafts((current) => {
+        const next = { ...current };
+        delete next[draftKey];
+        return next;
+      });
+      return;
+    }
     const next = { ...aiSettings.budget[field] };
     if (value === "") delete next[providerId];
     else next[providerId] = Number(value);
     void saveSettings({ ...aiSettings, budget: { ...aiSettings.budget, [field]: next } });
+    setBudgetDrafts((current) => {
+      const drafts = { ...current };
+      delete drafts[draftKey];
+      return drafts;
+    });
   }
 
   return (
@@ -520,6 +572,7 @@ export function AiSettingsPanel({
                     <span>{t("ai.primaryProvider")}</span>
                     <select
                       value={assignment?.provider_id ?? ""}
+                      disabled={settingsBusy}
                       onChange={(event) => setAssignment(tier, "provider_id", event.target.value)}
                     >
                       <option value="">{t("ai.noProvider")}</option>
@@ -534,6 +587,7 @@ export function AiSettingsPanel({
                     <span>{t("ai.fallbackProvider")}</span>
                     <select
                       value={assignment?.fallback_provider_id ?? ""}
+                      disabled={settingsBusy}
                       onChange={(event) =>
                         setAssignment(tier, "fallback_provider_id", event.target.value)
                       }
@@ -571,6 +625,7 @@ export function AiSettingsPanel({
                     <label className="check-field pill-check" key={provider.id}>
                       <input
                         type="checkbox"
+                        disabled={Boolean(projectBusyIds[project.id])}
                         checked={project.allowed_ai_providers.includes(provider.id)}
                         onChange={(event) =>
                           void setProjectProviders(project, provider.id, event.target.checked)
@@ -598,6 +653,7 @@ export function AiSettingsPanel({
                 <label className="check-field pill-check" key={project.id}>
                   <input
                     type="checkbox"
+                    disabled={settingsBusy}
                     checked={aiSettings.mcp_source_access_projects.includes(project.id)}
                     onChange={(event) => toggleMcpSourceProject(project.id, event.target.checked)}
                   />
@@ -622,8 +678,18 @@ export function AiSettingsPanel({
                 type="number"
                 min="0"
                 step="any"
-                value={aiSettings.budget.daily_total_usd ?? ""}
-                onChange={(event) => saveBudget("daily_total_usd", event.target.value)}
+                disabled={settingsBusy}
+                value={budgetDrafts.daily_total_usd ?? aiSettings.budget.daily_total_usd ?? ""}
+                onChange={(event) =>
+                  setBudgetDrafts((current) => ({
+                    ...current,
+                    daily_total_usd: event.target.value,
+                  }))
+                }
+                onBlur={(event) => {
+                  if (budgetDrafts.daily_total_usd !== undefined)
+                    saveBudget("daily_total_usd", event.target.value);
+                }}
               />
             </label>
             <label className="field">
@@ -632,8 +698,18 @@ export function AiSettingsPanel({
                 type="number"
                 min="0"
                 step="any"
-                value={aiSettings.budget.monthly_total_usd ?? ""}
-                onChange={(event) => saveBudget("monthly_total_usd", event.target.value)}
+                disabled={settingsBusy}
+                value={budgetDrafts.monthly_total_usd ?? aiSettings.budget.monthly_total_usd ?? ""}
+                onChange={(event) =>
+                  setBudgetDrafts((current) => ({
+                    ...current,
+                    monthly_total_usd: event.target.value,
+                  }))
+                }
+                onBlur={(event) => {
+                  if (budgetDrafts.monthly_total_usd !== undefined)
+                    saveBudget("monthly_total_usd", event.target.value);
+                }}
               />
             </label>
           </div>
@@ -646,10 +722,22 @@ export function AiSettingsPanel({
                   type="number"
                   min="0"
                   step="any"
-                  value={aiSettings.budget.daily_by_provider_usd[provider.id] ?? ""}
-                  onChange={(event) =>
-                    saveProviderBudget(provider.id, "daily_by_provider_usd", event.target.value)
+                  disabled={settingsBusy}
+                  value={
+                    budgetDrafts[`daily_by_provider_usd:${provider.id}`] ??
+                    aiSettings.budget.daily_by_provider_usd[provider.id] ??
+                    ""
                   }
+                  onChange={(event) =>
+                    setBudgetDrafts((current) => ({
+                      ...current,
+                      [`daily_by_provider_usd:${provider.id}`]: event.target.value,
+                    }))
+                  }
+                  onBlur={(event) => {
+                    if (budgetDrafts[`daily_by_provider_usd:${provider.id}`] !== undefined)
+                      saveProviderBudget(provider.id, "daily_by_provider_usd", event.target.value);
+                  }}
                 />
               </label>
               <label className="field">
@@ -658,10 +746,26 @@ export function AiSettingsPanel({
                   type="number"
                   min="0"
                   step="any"
-                  value={aiSettings.budget.monthly_by_provider_usd[provider.id] ?? ""}
-                  onChange={(event) =>
-                    saveProviderBudget(provider.id, "monthly_by_provider_usd", event.target.value)
+                  disabled={settingsBusy}
+                  value={
+                    budgetDrafts[`monthly_by_provider_usd:${provider.id}`] ??
+                    aiSettings.budget.monthly_by_provider_usd[provider.id] ??
+                    ""
                   }
+                  onChange={(event) =>
+                    setBudgetDrafts((current) => ({
+                      ...current,
+                      [`monthly_by_provider_usd:${provider.id}`]: event.target.value,
+                    }))
+                  }
+                  onBlur={(event) => {
+                    if (budgetDrafts[`monthly_by_provider_usd:${provider.id}`] !== undefined)
+                      saveProviderBudget(
+                        provider.id,
+                        "monthly_by_provider_usd",
+                        event.target.value,
+                      );
+                  }}
                 />
               </label>
             </div>
@@ -673,6 +777,7 @@ export function AiSettingsPanel({
             </span>
             <input
               type="checkbox"
+              disabled={settingsBusy}
               checked={aiSettings.triage_code_enabled}
               onChange={(event) =>
                 void saveSettings({ ...aiSettings, triage_code_enabled: event.target.checked })
@@ -685,6 +790,7 @@ export function AiSettingsPanel({
               <label className="check-field pill-check" key={tool}>
                 <input
                   type="checkbox"
+                  disabled={settingsBusy}
                   checked={aiSettings.enabled_tools.includes(tool)}
                   onChange={(event) => toggleTool(tool, event.target.checked)}
                 />
@@ -705,6 +811,7 @@ export function AiSettingsPanel({
             <label className="check-field">
               <input
                 type="checkbox"
+                disabled={settingsBusy}
                 checked={aiSettings.memory_agent_writes_enabled}
                 onChange={(event) =>
                   void saveSettings({
@@ -739,23 +846,30 @@ export function AiSettingsPanel({
             <button
               type="button"
               className="button secondary"
+              disabled={memoryBusy}
               onClick={() => void exportMemoryArchive()}
             >
               {t("ai.memoryExport")}
             </button>
-            <label className="button secondary file-button">
+            <label className={`button secondary file-button ${memoryBusy ? "disabled" : ""}`}>
               {t("ai.memoryImport")}
               <input
                 type="file"
+                disabled={memoryBusy}
                 accept="application/json,.json"
                 onChange={(event) => void importMemoryArchive(event)}
               />
             </label>
-            <button type="button" className="button danger" onClick={() => void clearMemories()}>
+            <button
+              type="button"
+              className="button danger"
+              disabled={memoryBusy}
+              onClick={() => void clearMemories()}
+            >
               {t("ai.memoryDeleteAll")}
             </button>
           </div>
-          <MemoryNotes scope="global" t={t} setNotice={setNotice} />
+          <MemoryNotes key={memoryVersion} scope="global" t={t} setNotice={setNotice} />
         </div>
       </details>
 

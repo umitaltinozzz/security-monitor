@@ -20,3 +20,6 @@ toml_edit = { workspace = true }
 [dev-dependencies]
 uuid = { workspace = true }
 zeroize = "1"
+
+[lints]
+workspace = true

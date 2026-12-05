@@ -27,3 +27,6 @@ uuid = { workspace = true }
 tokio = { workspace = true }
 wiremock = "0.6"
 security-monitor-advisory-providers = { version = "0.1.0", path = "../advisory-providers", features = ["test-support"] }
+
+[lints]
+workspace = true

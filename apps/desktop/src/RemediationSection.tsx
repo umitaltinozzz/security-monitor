@@ -6,6 +6,7 @@ import type { SafeTestInput } from "./generated/SafeTestInput";
 import type { McpRemediationRequest } from "./generated/McpRemediationRequest";
 import type { WorkspaceData } from "./api";
 import { api } from "./api";
+import { safeError } from "./utils";
 
 type T = (key: string) => string;
 type Notice = { message: string; kind: "error" | "success" } | null;
@@ -86,8 +87,8 @@ export function RemediationSection({
       setSourceTransferApproved(false);
       setNetworkAccessApproved(false);
       await load();
-    } catch {
-      setNotice({ kind: "error", message: t("error.remediation_request_failed") });
+    } catch (error) {
+      setNotice({ kind: "error", message: safeError(error, t) });
     } finally {
       setBusyId(null);
     }
@@ -102,19 +103,22 @@ export function RemediationSection({
       setSourceTransferApproved(false);
       setNetworkAccessApproved(false);
       await load();
-    } catch {
-      setNotice({ kind: "error", message: t("error.remediation_request_failed") });
+    } catch (error) {
+      setNotice({ kind: "error", message: safeError(error, t) });
     } finally {
       setBusyId(null);
     }
   }
 
   async function dismissMcpRequest(request: McpRemediationRequest) {
+    setBusyId(request.id);
     try {
       await api.dismissMcpRemediationRequest(request.id);
       await load();
-    } catch {
-      setNotice({ kind: "error", message: t("error.storage_unavailable") });
+    } catch (error) {
+      setNotice({ kind: "error", message: safeError(error, t) });
+    } finally {
+      setBusyId(null);
     }
   }
 
@@ -128,7 +132,7 @@ export function RemediationSection({
     } catch (error) {
       setNotice({
         kind: "error",
-        message: remediationErrorMessage(error, t, "remediation_agent_failed"),
+        message: safeError(error, t),
       });
     } finally {
       setBusyId(null);
@@ -163,8 +167,8 @@ export function RemediationSection({
       }
       setExecuteApproved(false);
       await load();
-    } catch {
-      setNotice({ kind: "error", message: t("error.remediation_test_failed") });
+    } catch (error) {
+      setNotice({ kind: "error", message: safeError(error, t) });
     } finally {
       setBusyId(null);
     }
@@ -427,15 +431,4 @@ function StatusTag({ value, t }: { value: string; t: T }) {
       {t(`findings.remediationWorkflow.testStates.${value}`)}
     </span>
   );
-}
-
-function remediationErrorMessage(error: unknown, t: T, fallback: string) {
-  const knownErrors = new Set([
-    "remediation_opencode_project_config",
-    "remediation_git_filter_not_allowed",
-    "agent_sandbox_unavailable",
-  ]);
-  return typeof error === "string" && knownErrors.has(error)
-    ? t(`error.${error}`)
-    : t(`error.${fallback}`);
 }

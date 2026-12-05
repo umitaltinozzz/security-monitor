@@ -6,8 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 description = "Bounded, no-follow regular file reader shared by repository and server inventory"
 
-[dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
+
+[lints]
+workspace = true

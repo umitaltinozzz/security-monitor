@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const apiMocks = vi.hoisted(() => ({ loadWorkspace: vi.fn() }));
@@ -6,6 +6,9 @@ const apiMocks = vi.hoisted(() => ({ loadWorkspace: vi.fn() }));
 vi.mock("./api", () => ({
   api: {
     saveSettings: vi.fn(async () => undefined),
+    aiConfiguration: vi.fn(async () => {
+      throw "storage_unavailable";
+    }),
   },
   loadWorkspace: apiMocks.loadWorkspace,
   workspaceSections: [
@@ -140,5 +143,76 @@ describe("Security Monitor first-run experience", () => {
     (await screen.findByRole("button", { name: /^Settings$/ })).click();
     expect(await screen.findByRole("button", { name: "Check for updates" })).toBeDisabled();
     expect(screen.getByText(/Update checks are manual/)).toBeVisible();
+  });
+
+  it("enables the composer for a finding's project when Ask is clicked", async () => {
+    apiMocks.loadWorkspace.mockResolvedValue({
+      settings: {
+        language: "en",
+        theme: "system",
+        onboarding_completed: true,
+        public_downloads_enabled: false,
+        scan_interval_hours: 24,
+        ecosystems: ["npm"],
+      },
+      projects: [
+        {
+          id: "project-1",
+          name: "Example",
+          root_path: "C:/example",
+          git_remote: null,
+          reference_branch: null,
+          allowed_ai_providers: [],
+          last_scan_at: null,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ],
+      assets: [],
+      links: [],
+      findings: [
+        {
+          id: "finding-1",
+          advisory_id: "CVE-2026-1234",
+          component_instance_id: "instance-1",
+          status: "new",
+          severity: "critical",
+          priority_score: 95,
+          priority_reasons: [],
+          fingerprint: "fixture",
+          repo_status: "unknown",
+          production_status: "unknown",
+          disposition: null,
+          risk_expires_at: null,
+          fix_version: null,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ],
+      scannerFindings: [],
+      advisories: [],
+      newsSignals: [],
+      components: [],
+      instances: [
+        {
+          id: "instance-1",
+          component_id: "component-1",
+          project_id: "project-1",
+          asset_id: null,
+          service_id: null,
+          deployment_id: null,
+          evidence: [],
+          created_at: "2026-01-01T00:00:00Z",
+          last_seen_at: null,
+        },
+      ],
+      evidence: [],
+      runs: [],
+      audit: [],
+    });
+
+    const { container } = render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Ask" }));
+    expect(container.querySelector("#question-composer")).toBeEnabled();
   });
 });

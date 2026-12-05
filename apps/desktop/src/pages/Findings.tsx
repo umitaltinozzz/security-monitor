@@ -19,7 +19,7 @@ import {
 import { MemoryNotes } from "../MemoryNotes";
 import { RemediationSection } from "../RemediationSection";
 import { useWorkspace, type Language, type NoticeSetter, type T } from "../WorkspaceContext";
-import { date, safeError } from "../utils";
+import { date, safeError, safeExternalUrl } from "../utils";
 
 const FINDING_PAGE_SIZE = 25;
 
@@ -611,13 +611,20 @@ function FindingDetail({
               {t("findings.aliases")}: {advisory.aliases.join(", ")}
             </p>
           ) : null}
-          {advisory?.source_urls.map((url) => (
-            <p key={url}>
-              <a href={url} target="_blank" rel="noreferrer">
-                {url}
-              </a>
-            </p>
-          ))}
+          {advisory?.source_urls.map((url) => {
+            const safeUrl = safeExternalUrl(url);
+            return (
+              <p key={url}>
+                {safeUrl ? (
+                  <a href={safeUrl} target="_blank" rel="noreferrer">
+                    {url}
+                  </a>
+                ) : (
+                  url
+                )}
+              </p>
+            );
+          })}
         </details>
         <div className="button-row end">
           <button className="button quiet" onClick={close}>

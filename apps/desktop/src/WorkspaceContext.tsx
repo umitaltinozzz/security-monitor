@@ -9,6 +9,7 @@ export type Page = "review" | "findings" | "projects" | "servers" | "history" | 
 export type Notice = { message: string; kind: "error" | "success" } | null;
 export type T = (key: string) => string;
 export type NoticeSetter = (notice: Notice) => void;
+export type ComposerContext = { label: string; projectId: string | null };
 
 export type WorkspaceContextValue = {
   data: WorkspaceData;
@@ -25,10 +26,12 @@ export type WorkspaceContextValue = {
   activeScanIds: Record<string, string>;
   page: Page;
   setPage: (page: Page) => void;
-  context: string | null;
-  setContext: (value: string | null) => void;
+  context: ComposerContext | null;
+  setContext: (value: ComposerContext | null) => void;
   focusFindingId: string | null;
   setFocusFindingId: (value: string | null) => void;
+  focusServerId: string | null;
+  setFocusServerId: (value: string | null) => void;
   updateFinding: (finding: Finding) => void;
   onCompleteOnboarding: () => void;
 };
