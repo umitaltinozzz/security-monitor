@@ -714,7 +714,10 @@ mod tests {
             "three",
             "four",
         ] {
-            assert!(!result.text.contains(secret), "{secret}");
+            assert!(
+                !result.text.contains(secret),
+                "a test secret survived redaction"
+            );
         }
         assert!(result.text.contains("alice@localhost"));
         for ordinary in [
