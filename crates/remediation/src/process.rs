@@ -1,6 +1,4 @@
 use super::*;
-#[cfg(unix)]
-use std::io;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -204,12 +202,7 @@ fn terminate_process_group(child: &mut tokio::process::Child) -> Result<(), Reme
         let Some(process_id) = child.id() else {
             return Ok(());
         };
-        let result = unsafe { libc::kill(-(process_id as i32), libc::SIGKILL) };
-        if result == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-            Ok(())
-        } else {
-            Err(RemediationError::ProcessFailed)
-        }
+        kill_unix_process_group(process_id)
     }
     #[cfg(not(unix))]
     {
@@ -222,12 +215,7 @@ fn terminate_process_group(child: &mut tokio::process::Child) -> Result<(), Reme
 fn terminate_process_group_id(process_id: u32) -> Result<(), RemediationError> {
     #[cfg(unix)]
     {
-        let result = unsafe { libc::kill(-(process_id as i32), libc::SIGKILL) };
-        if result == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-            Ok(())
-        } else {
-            Err(RemediationError::ProcessFailed)
-        }
+        kill_unix_process_group(process_id)
     }
     #[cfg(not(unix))]
     {
@@ -258,4 +246,19 @@ pub(super) fn path_arg(path: &Path) -> Result<&str, RemediationError> {
         return Err(RemediationError::WorktreePathInvalid);
     }
     Ok(value.strip_prefix("\\\\?\\").unwrap_or(value))
+}
+
+/// Kills the whole process group through rustix's safe wrapper, so the crate keeps
+/// the workspace `unsafe_code = "deny"` policy. A group that already exited is fine.
+#[cfg(unix)]
+fn kill_unix_process_group(process_id: u32) -> Result<(), RemediationError> {
+    use rustix::process::{Pid, Signal, kill_process_group};
+    let raw = i32::try_from(process_id).map_err(|_| RemediationError::ProcessFailed)?;
+    let Some(pid) = Pid::from_raw(raw) else {
+        return Err(RemediationError::ProcessFailed);
+    };
+    match kill_process_group(pid, Signal::KILL) {
+        Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
+        Err(_) => Err(RemediationError::ProcessFailed),
+    }
 }

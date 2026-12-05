@@ -1,11 +1,12 @@
 [advisories]
 unmaintained = "workspace"
-# Cargo's all-target lock graph retains zip 4.6.1 through the updater's cross-platform
-# `zip` feature. The updater declares the `zip` crate only for Windows, where this
-# app disables that feature. Linux/macOS use the updater's tar/gzip AppImage path;
-# native cargo trees for all three targets omit the affected `zip` crate. Keep this
-# ignore only while those target-specific features and updater paths remain unchanged.
-ignore = ["RUSTSEC-2026-0367", "RUSTSEC-2026-0368", "RUSTSEC-2026-0369"]
+# zip 4.6.1 (RUSTSEC-2026-0367..0369) left the lock graph when zip moved to 9.x, so
+# those ignores were removed. chrono is flagged unmaintained, not vulnerable, and no
+# maintained drop-in exists yet for its users here (russh-util, schemars, our crates).
+# Revisit when a successor is chosen; never extend this list to vulnerabilities.
+ignore = [
+  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; no vulnerability, no safe replacement yet" },
+]
 
 [bans]
 multiple-versions = "warn"
