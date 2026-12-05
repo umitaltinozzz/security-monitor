@@ -1,4 +1,4 @@
-import type { NoticeSetter, T } from "../WorkspaceContext";
+import type { ComposerContext, NoticeSetter, T } from "../WorkspaceContext";
 import { AiChatComposer } from "../AiChatComposer";
 export function ContextComposer({
   context,
@@ -6,10 +6,17 @@ export function ContextComposer({
   t,
   setNotice,
 }: {
-  context: string | null;
+  context: ComposerContext | null;
   projectId: string | null;
   t: T;
   setNotice: NoticeSetter;
 }) {
-  return <AiChatComposer context={context} projectId={projectId} t={t} setNotice={setNotice} />;
+  return (
+    <AiChatComposer
+      context={projectId ? (context?.label ?? null) : null}
+      projectId={projectId}
+      t={t}
+      setNotice={setNotice}
+    />
+  );
 }

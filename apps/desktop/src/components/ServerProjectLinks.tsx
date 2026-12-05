@@ -7,6 +7,7 @@ export function ServerProjectLinks({ asset }: { asset: WorkspaceData["assets"][n
   const { data, t, refresh, setNotice } = useWorkspace();
   const [projectId, setProjectId] = useState("");
   const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
   const linked = data.links.filter((link) => link.asset_id === asset.id);
   const available = data.projects.filter(
     (project) => !linked.some((link) => link.project_id === project.id),
@@ -14,6 +15,7 @@ export function ServerProjectLinks({ asset }: { asset: WorkspaceData["assets"][n
   const projectName = (id: string) =>
     data.projects.find((project) => project.id === id)?.name ?? t("common.unverified");
   async function link() {
+    setBusy(true);
     try {
       await api.linkProjectServer(projectId, asset.id, confirmed);
       setNotice({ kind: "success", message: t("servers.linkCreated") });
@@ -22,15 +24,20 @@ export function ServerProjectLinks({ asset }: { asset: WorkspaceData["assets"][n
       refresh(["links"]);
     } catch (error) {
       setNotice({ kind: "error", message: safeError(error, t) });
+    } finally {
+      setBusy(false);
     }
   }
   async function unlink(linkId: string) {
+    setBusy(true);
     try {
       await api.unlinkProjectServer(linkId);
       setNotice({ kind: "success", message: t("servers.linkRemoved") });
       refresh(["links"]);
     } catch (error) {
       setNotice({ kind: "error", message: safeError(error, t) });
+    } finally {
+      setBusy(false);
     }
   }
   return (
@@ -43,7 +50,7 @@ export function ServerProjectLinks({ asset }: { asset: WorkspaceData["assets"][n
           {linked.map((item) => (
             <li key={item.id}>
               <strong>{projectName(item.project_id)}</strong>
-              <button className="button quiet" onClick={() => void unlink(item.id)}>
+              <button className="button quiet" disabled={busy} onClick={() => void unlink(item.id)}>
                 {t("actions.unlink")}
               </button>
             </li>
@@ -81,7 +88,7 @@ export function ServerProjectLinks({ asset }: { asset: WorkspaceData["assets"][n
           )}
           <button
             className="button secondary"
-            disabled={!projectId || !confirmed}
+            disabled={busy || !projectId || !confirmed}
             onClick={() => void link()}
           >
             {t("actions.link")}

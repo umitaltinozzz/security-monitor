@@ -30,6 +30,22 @@ export function StatusDialog({
   const [reason, setReason] = useState<FindingDispositionReason>("no_affected_code_path");
   const [scope, setScope] = useState("finding");
   const [expires, setExpires] = useState("");
+  const [saving, setSaving] = useState(false);
+  async function save() {
+    setSaving(true);
+    try {
+      await onSave({
+        finding_id: finding.id,
+        status,
+        reason,
+        scope,
+        scope_id: scopeId,
+        expires_at: expires ? new Date(`${expires}T23:59:59Z`).toISOString() : null,
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
   const allowedReasons =
     status === "accepted_risk"
       ? ([
@@ -63,7 +79,7 @@ export function StatusDialog({
       className="dialog-backdrop"
       role="presentation"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) close();
+        if (!saving && event.target === event.currentTarget) close();
       }}
     >
       <section
@@ -74,7 +90,12 @@ export function StatusDialog({
       >
         <div className="panel-heading">
           <h2 id="status-dialog-title">{t("findings.changeTitle")}</h2>
-          <button className="icon-button" aria-label={t("actions.close")} onClick={close}>
+          <button
+            className="icon-button"
+            aria-label={t("actions.close")}
+            disabled={saving}
+            onClick={close}
+          >
             ×
           </button>
         </div>
@@ -129,22 +150,15 @@ export function StatusDialog({
           />
         </label>
         <div className="button-row end">
-          <button className="button quiet" onClick={close}>
+          <button className="button quiet" disabled={saving} onClick={close}>
             {t("actions.cancel")}
           </button>
           <button
             className="button primary"
-            disabled={(status === "accepted_risk" || status === "false_positive") && !expires}
-            onClick={() =>
-              void onSave({
-                finding_id: finding.id,
-                status,
-                reason,
-                scope,
-                scope_id: scopeId,
-                expires_at: expires ? new Date(`${expires}T23:59:59Z`).toISOString() : null,
-              })
+            disabled={
+              saving || ((status === "accepted_risk" || status === "false_positive") && !expires)
             }
+            onClick={() => void save()}
           >
             {t("actions.save")}
           </button>

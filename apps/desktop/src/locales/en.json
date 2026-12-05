@@ -2,6 +2,7 @@
   "appName": "Security Monitor",
   "languageName": "English",
   "languageToggleLabel": "TR, switch language to Turkish",
+  "languageToggleShort": "TR",
   "skipToContent": "Skip to main content",
   "navigationLabel": "Main navigation",
   "actions": {
@@ -150,6 +151,7 @@
     "discoveryTitle": "Find projects under a folder",
     "discoveryBody": "Candidates are listed for review. No project is added automatically.",
     "scanCancelled": "Scan cancelled",
+    "scanCancelUnavailable": "The scan could not be cancelled. Check its current status.",
     "scanTimedOut": "The scan did not finish within 10 minutes and was stopped.",
     "inventory": "Dependencies and inventory",
     "scanHistory": "Scan history",
@@ -830,6 +832,7 @@
     "ai_context_too_large": "The request is larger than the configured model context window.",
     "ai_code_not_allowed": "Source code is disabled for this task tier.",
     "ai_request_failed": "The AI request failed. Review provider availability and configuration.",
+    "ai_tool_calling_unsupported": "The selected model does not support the enabled AI tools.",
     "public_downloads_disabled": "Enable public downloads in Settings before making this request.",
     "updater_not_configured": "Signed updates are not configured for this build.",
     "update_destination_rejected": "The update destination was not approved.",

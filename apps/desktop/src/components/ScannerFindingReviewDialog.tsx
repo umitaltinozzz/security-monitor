@@ -28,6 +28,19 @@ export function ScannerFindingReviewDialog({
 }) {
   const [status, setStatus] = useState<ScannerFindingStatus>(finding.status);
   const [reason, setReason] = useState(finding.review_reason ?? "");
+  const [saving, setSaving] = useState(false);
+  async function save() {
+    setSaving(true);
+    try {
+      await onSave({
+        finding_id: finding.id,
+        status,
+        reason: reasonRequired ? trimmedReason : null,
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
   const reasonRequired = status !== "needs_review";
   const trimmedReason = reason.trim();
   return (
@@ -35,7 +48,7 @@ export function ScannerFindingReviewDialog({
       className="dialog-backdrop"
       role="presentation"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) close();
+        if (!saving && event.target === event.currentTarget) close();
       }}
     >
       <section
@@ -46,7 +59,12 @@ export function ScannerFindingReviewDialog({
       >
         <div className="panel-heading">
           <h2 id="scanner-review-title">{t("findings.scannerReviewTitle")}</h2>
-          <button className="icon-button" aria-label={t("actions.close")} onClick={close}>
+          <button
+            className="icon-button"
+            aria-label={t("actions.close")}
+            disabled={saving}
+            onClick={close}
+          >
             ×
           </button>
         </div>
@@ -75,19 +93,13 @@ export function ScannerFindingReviewDialog({
         </label>
         <p>{t("findings.scannerReviewHelp")}</p>
         <div className="button-row end">
-          <button className="button quiet" onClick={close}>
+          <button className="button quiet" disabled={saving} onClick={close}>
             {t("actions.cancel")}
           </button>
           <button
             className="button primary"
-            disabled={reasonRequired && trimmedReason.length === 0}
-            onClick={() =>
-              void onSave({
-                finding_id: finding.id,
-                status,
-                reason: reasonRequired ? trimmedReason : null,
-              })
-            }
+            disabled={saving || (reasonRequired && trimmedReason.length === 0)}
+            onClick={() => void save()}
           >
             {t("actions.save")}
           </button>

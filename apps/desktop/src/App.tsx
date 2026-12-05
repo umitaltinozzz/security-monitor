@@ -20,6 +20,7 @@ import { Settings } from "./pages/Settings";
 import {
   WorkspaceContext,
   pages,
+  type ComposerContext,
   type Language,
   type Notice,
   type Page,
@@ -41,10 +42,12 @@ export function App() {
   const [scanState, setScanState] = useState<Record<string, string>>({});
   const [activeScanIds, setActiveScanIds] = useState<Record<string, string>>({});
   const cancelledScans = useRef(new Set<string>());
-  const [context, setContext] = useState<string | null>(null);
+  const [context, setContext] = useState<ComposerContext | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
+  const [savingLanguage, setSavingLanguage] = useState(false);
   const [focusFindingId, setFocusFindingId] = useState<string | null>(null);
+  const [focusServerId, setFocusServerId] = useState<string | null>(null);
   const t = useCallback((key: string) => readCopy(language, key), [language]);
   const shortcutLabel = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl+K";
 
@@ -117,15 +120,22 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.key.toLowerCase() === "k" &&
+        data?.settings.onboarding_completed
+      ) {
         event.preventDefault();
         setPaletteOpen(true);
       }
-      if (event.key === "Escape") setPaletteOpen(false);
+      if (event.key === "Escape") {
+        setPaletteOpen(false);
+        setPaletteQuery("");
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [data?.settings.onboarding_completed]);
 
   async function saveSettings(settings: AppSettings) {
     try {
@@ -241,6 +251,8 @@ export function App() {
         });
         setScanState((current) => ({ ...current, [projectId]: "cancelled" }));
         setNotice({ kind: "success", message: t("projects.scanCancelled") });
+      } else {
+        setNotice({ kind: "error", message: t("projects.scanCancelUnavailable") });
       }
     } catch (error) {
       setNotice({ kind: "error", message: safeError(error, t) });
@@ -306,6 +318,8 @@ export function App() {
     setContext,
     focusFindingId,
     setFocusFindingId,
+    focusServerId,
+    setFocusServerId,
     updateFinding,
     onCompleteOnboarding: requestRefresh,
   };
@@ -397,7 +411,7 @@ export function App() {
                     key={project.id}
                     onClick={() => {
                       setPage("projects");
-                      setContext(project.name);
+                      setContext({ label: project.name, projectId: project.id });
                     }}
                   >
                     <span
@@ -438,7 +452,12 @@ export function App() {
                     key={asset.id}
                     onClick={() => {
                       setPage("servers");
-                      setContext(asset.hostname_alias);
+                      setFocusServerId(asset.id);
+                      const links = data.links.filter((link) => link.asset_id === asset.id);
+                      setContext({
+                        label: asset.hostname_alias,
+                        projectId: links.length === 1 ? (links[0]?.project_id ?? null) : null,
+                      });
                     }}
                   >
                     <span
@@ -478,14 +497,16 @@ export function App() {
                 className="button quiet"
                 type="button"
                 aria-label={t("languageToggleLabel")}
-                onClick={() =>
+                disabled={savingLanguage}
+                onClick={() => {
+                  setSavingLanguage(true);
                   void saveSettings({
                     ...data.settings,
                     language: language === "en" ? "tr" : "en",
-                  })
-                }
+                  }).finally(() => setSavingLanguage(false));
+                }}
               >
-                {language === "en" ? "TR" : "EN"}
+                {t("languageToggleShort")}
               </button>
             </header>
             {notice && (
@@ -518,7 +539,7 @@ export function App() {
             {page !== "settings" && (
               <ContextComposer
                 context={context}
-                projectId={data.projects.find((project) => project.name === context)?.id ?? null}
+                projectId={context?.projectId ?? null}
                 t={t}
                 setNotice={setNotice}
               />

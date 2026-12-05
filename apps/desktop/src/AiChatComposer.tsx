@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import type { AiRequestEstimate } from "./generated/AiRequestEstimate";
 import type { AiTier } from "./generated/AiTier";
 import { api } from "./api";
+import { safeError } from "./utils";
 
 type T = (key: string) => string;
 type Notice = { message: string; kind: "error" | "success" } | null;
@@ -115,7 +116,7 @@ export function AiChatComposer({
       setApprovedPrompt(draft);
       setEstimate(await api.estimateAiRequest(projectId, tier, draft));
     } catch (error) {
-      setNotice({ kind: "error", message: errorCopy(error, t) });
+      setNotice({ kind: "error", message: safeError(error, t) });
       setFallbackAvailable(error === "ai_budget_exceeded" && Boolean(fallbackProvider));
     } finally {
       setBusy(false);
@@ -137,7 +138,7 @@ export function AiChatComposer({
       setDraft("");
       setEstimate(null);
     } catch (error) {
-      setNotice({ kind: "error", message: errorCopy(error, t) });
+      setNotice({ kind: "error", message: safeError(error, t) });
       setFallbackAvailable(false);
       setEstimate(null);
     } finally {
@@ -154,7 +155,7 @@ export function AiChatComposer({
       );
       setFallbackAvailable(false);
     } catch (error) {
-      setNotice({ kind: "error", message: errorCopy(error, t) });
+      setNotice({ kind: "error", message: safeError(error, t) });
       setFallbackAvailable(false);
     } finally {
       setBusy(false);
@@ -252,6 +253,7 @@ export function AiChatComposer({
               <button
                 className="icon-button"
                 aria-label={t("actions.close")}
+                disabled={busy}
                 onClick={() => setEstimate(null)}
               >
                 ×
@@ -304,6 +306,7 @@ export function AiChatComposer({
             <div className="button-row end">
               <button
                 className="button quiet"
+                disabled={busy}
                 onClick={() => {
                   setEstimate(null);
                   setFallbackAvailable(false);
@@ -324,9 +327,4 @@ export function AiChatComposer({
       )}
     </>
   );
-}
-
-function errorCopy(error: unknown, t: T): string {
-  const code = typeof error === "string" ? error : "unknown";
-  return t(`error.${code}`);
 }

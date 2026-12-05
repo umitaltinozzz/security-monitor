@@ -34,6 +34,16 @@ export function NotificationSettingsPanel({ settings, saveSettings, setNotice, t
   const [outboundApproved, setOutboundApproved] = useState(false);
   const [preview, setPreview] = useState<NotificationPreview | null>(null);
   const [busy, setBusy] = useState(false);
+  const [savingPreferences, setSavingPreferences] = useState(false);
+
+  async function savePreference(next: AppSettings) {
+    setSavingPreferences(true);
+    try {
+      await saveSettings(next);
+    } finally {
+      setSavingPreferences(false);
+    }
+  }
 
   async function refreshChannels() {
     try {
@@ -80,10 +90,13 @@ export function NotificationSettingsPanel({ settings, saveSettings, setNotice, t
   }
 
   async function showPreview() {
+    setBusy(true);
     try {
       setPreview(await api.previewNotification(input()));
     } catch (error) {
       setNotice({ kind: "error", message: safeError(error, t) });
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -113,16 +126,20 @@ export function NotificationSettingsPanel({ settings, saveSettings, setNotice, t
   }
 
   async function deleteChannel(channelId: string) {
+    setBusy(true);
     try {
       await api.deleteNotificationChannel(channelId);
       setChannels((current) => current.filter((channel) => channel.id !== channelId));
       setNotice({ kind: "success", message: t("settings.notificationDeleted") });
     } catch (error) {
       setNotice({ kind: "error", message: safeError(error, t) });
+    } finally {
+      setBusy(false);
     }
   }
 
   async function toggleChannel(channel: NotificationChannelView, isEnabled: boolean) {
+    setBusy(true);
     try {
       const updated = await api.updateNotificationChannel({
         id: channel.id,
@@ -132,6 +149,8 @@ export function NotificationSettingsPanel({ settings, saveSettings, setNotice, t
       setChannels((current) => current.map((entry) => (entry.id === updated.id ? updated : entry)));
     } catch (error) {
       setNotice({ kind: "error", message: safeError(error, t) });
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -147,9 +166,13 @@ export function NotificationSettingsPanel({ settings, saveSettings, setNotice, t
         </span>
         <input
           type="checkbox"
+          disabled={savingPreferences}
           checked={settings.desktop_notifications_enabled}
           onChange={(event) =>
-            void saveSettings({ ...settings, desktop_notifications_enabled: event.target.checked })
+            void savePreference({
+              ...settings,
+              desktop_notifications_enabled: event.target.checked,
+            })
           }
         />
       </label>
@@ -160,9 +183,13 @@ export function NotificationSettingsPanel({ settings, saveSettings, setNotice, t
         </span>
         <input
           type="checkbox"
+          disabled={savingPreferences}
           checked={settings.outbound_notifications_enabled}
           onChange={(event) =>
-            void saveSettings({ ...settings, outbound_notifications_enabled: event.target.checked })
+            void savePreference({
+              ...settings,
+              outbound_notifications_enabled: event.target.checked,
+            })
           }
         />
       </label>
@@ -173,9 +200,10 @@ export function NotificationSettingsPanel({ settings, saveSettings, setNotice, t
         </span>
         <input
           type="checkbox"
+          disabled={savingPreferences}
           checked={settings.daily_summary_enabled}
           onChange={(event) =>
-            void saveSettings({ ...settings, daily_summary_enabled: event.target.checked })
+            void savePreference({ ...settings, daily_summary_enabled: event.target.checked })
           }
         />
       </label>
@@ -199,6 +227,7 @@ export function NotificationSettingsPanel({ settings, saveSettings, setNotice, t
                   <span>{t("settings.channelEnabled")}</span>
                   <input
                     type="checkbox"
+                    disabled={busy}
                     aria-label={`${t("settings.channelEnabled")} ${t(`settings.channel.${channel.kind}`)}`}
                     checked={channel.enabled}
                     onChange={(event) => void toggleChannel(channel, event.target.checked)}
@@ -213,7 +242,11 @@ export function NotificationSettingsPanel({ settings, saveSettings, setNotice, t
                 >
                   {t("settings.testNotification")}
                 </button>
-                <button className="button secondary" onClick={() => void deleteChannel(channel.id)}>
+                <button
+                  className="button secondary"
+                  disabled={busy}
+                  onClick={() => void deleteChannel(channel.id)}
+                >
                   {t("actions.delete")}
                 </button>
               </span>
@@ -344,7 +377,7 @@ export function NotificationSettingsPanel({ settings, saveSettings, setNotice, t
             />
           </label>
           <div className="button-row">
-            <button className="button secondary" onClick={() => void showPreview()}>
+            <button className="button secondary" disabled={busy} onClick={() => void showPreview()}>
               {t("settings.previewNotification")}
             </button>
             <button className="button primary" disabled={busy} onClick={() => void saveChannel()}>

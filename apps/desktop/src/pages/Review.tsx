@@ -2,7 +2,7 @@ import { PageHeading, SeverityLabel, StatusTag } from "../components";
 import { useWorkspace } from "../WorkspaceContext";
 import { date, isFresh } from "../utils";
 export function Review() {
-  const { data, t, setPage, setContext, setFocusFindingId } = useWorkspace();
+  const { data, t, setPage, setContext, setFocusFindingId, setFocusServerId } = useWorkspace();
   const staleAssets = data.assets.filter(
     (asset) => !isFresh(asset.last_success_at, data.settings.scan_interval_hours),
   );
@@ -90,7 +90,15 @@ export function Review() {
                     </button>
                     <button
                       className="button quiet"
-                      onClick={() => setContext(advisory?.canonical_id ?? finding.id)}
+                      onClick={() => {
+                        const instance = data.instances.find(
+                          (item) => item.id === finding.component_instance_id,
+                        );
+                        setContext({
+                          label: advisory?.canonical_id ?? finding.advisory_id,
+                          projectId: instance?.project_id ?? null,
+                        });
+                      }}
                     >
                       {t("actions.ask")}
                     </button>
@@ -128,7 +136,7 @@ export function Review() {
                     className="button secondary"
                     onClick={() => {
                       setPage("projects");
-                      setContext(project.name);
+                      setContext({ label: project.name, projectId: project.id });
                     }}
                   >
                     {t("actions.review")}
@@ -154,7 +162,12 @@ export function Review() {
                   className="button secondary"
                   onClick={() => {
                     setPage("servers");
-                    setContext(asset.hostname_alias);
+                    setFocusServerId(asset.id);
+                    const links = data.links.filter((link) => link.asset_id === asset.id);
+                    setContext({
+                      label: asset.hostname_alias,
+                      projectId: links.length === 1 ? (links[0]?.project_id ?? null) : null,
+                    });
                   }}
                 >
                   {t("actions.review")}
