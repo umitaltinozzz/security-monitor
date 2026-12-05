@@ -19,12 +19,14 @@ pub(crate) struct ParseFailure;
 pub(crate) fn parse_lockfile(
     filename: &str,
     contents: &str,
-) -> Result<Vec<ParsedPackage>, ParseFailure> {
+) -> Result<(Vec<ParsedPackage>, bool), ParseFailure> {
+    if filename == "bun.lock" {
+        return parse_bun_lock(contents);
+    }
     match filename {
         "package-lock.json" => parse_package_lock(contents),
         "pnpm-lock.yaml" => parse_pnpm_lock(contents),
         "yarn.lock" => parse_yarn_lock(contents),
-        "bun.lock" => parse_bun_lock(contents),
         "poetry.lock" => parse_poetry_lock(contents),
         "uv.lock" => parse_uv_lock(contents),
         "Pipfile.lock" => parse_pipfile_lock(contents),
@@ -34,6 +36,7 @@ pub(crate) fn parse_lockfile(
         "Cargo.lock" => parse_cargo_lock(contents),
         _ => Err(ParseFailure),
     }
+    .map(|packages| (packages, false))
 }
 
 pub(crate) fn parse_requirement_line(line: &str) -> Result<Option<ParsedPackage>, ParseFailure> {
@@ -283,34 +286,44 @@ fn parse_yarn_lock(contents: &str) -> Result<Vec<ParsedPackage>, ParseFailure> {
         .collect())
 }
 
-fn parse_bun_lock(contents: &str) -> Result<Vec<ParsedPackage>, ParseFailure> {
+fn parse_bun_lock(contents: &str) -> Result<(Vec<ParsedPackage>, bool), ParseFailure> {
     if contents.trim_start().starts_with('{') {
-        let value: JsonValue = serde_json::from_str(contents).map_err(|_| ParseFailure)?;
+        let cleaned = strip_jsonc(contents);
+        let value: JsonValue = serde_json::from_str(&cleaned).map_err(|_| ParseFailure)?;
         let root = value.as_object().ok_or(ParseFailure)?;
-        let workspace_key = if root.contains_key("workspaces") {
-            "workspaces"
-        } else if root.contains_key("packages") {
-            "packages"
-        } else {
-            return Err(ParseFailure);
-        };
         let entries = root
-            .get(workspace_key)
+            .get("packages")
+            .or_else(|| root.get("workspaces"))
             .and_then(JsonValue::as_object)
             .ok_or(ParseFailure)?;
         let mut packages = Vec::new();
-        for (path, item) in entries {
-            if !path.contains("node_modules/") {
-                continue;
-            }
-            let Some(version) = item.get("version").and_then(JsonValue::as_str) else {
-                continue;
-            };
-            let name = item
-                .get("name")
+        let mut needs_review = false;
+        for (key, item) in entries {
+            if let Some(locator) = item
+                .as_array()
+                .and_then(|items| items.first())
                 .and_then(JsonValue::as_str)
-                .or_else(|| npm_name_from_node_modules_path(path));
-            if let Some(name) = name {
+            {
+                let Some((name, source)) = split_bun_locator(locator) else {
+                    needs_review = true;
+                    continue;
+                };
+                if is_local_bun_source(source) {
+                    continue;
+                }
+                let (name, version) = if let Some(alias) = source.strip_prefix("npm:") {
+                    let Some((target, version)) = split_bun_locator(alias) else {
+                        needs_review = true;
+                        continue;
+                    };
+                    (target, version)
+                } else {
+                    (name, source)
+                };
+                if !is_npm_version(version) {
+                    needs_review = true;
+                    continue;
+                }
                 push_package(
                     &mut packages,
                     PackageEcosystem::Npm,
@@ -318,30 +331,155 @@ fn parse_bun_lock(contents: &str) -> Result<Vec<ParsedPackage>, ParseFailure> {
                     Some(version),
                     "lockfile",
                 );
+            } else if let Some(version) = item.get("version").and_then(JsonValue::as_str) {
+                if key.contains("node_modules/") && is_npm_version(version) {
+                    if let Some(name) = item
+                        .get("name")
+                        .and_then(JsonValue::as_str)
+                        .or_else(|| npm_name_from_node_modules_path(key))
+                    {
+                        push_package(
+                            &mut packages,
+                            PackageEcosystem::Npm,
+                            name,
+                            Some(version),
+                            "lockfile",
+                        );
+                    } else {
+                        needs_review = true;
+                    }
+                } else if root.get("packages").is_some()
+                    || (key.contains("node_modules/") && !is_local_bun_source(version))
+                {
+                    needs_review = true;
+                }
+            } else if root.get("packages").is_some() {
+                needs_review = true;
             }
         }
-        return Ok(packages);
+        return Ok((packages, needs_review));
     }
     let lockfile = yarn_lock_parser::parse_str(contents).map_err(|_| ParseFailure)?;
     if lockfile.generator != yarn_lock_parser::Generator::Bun {
         return Err(ParseFailure);
     }
-    Ok(lockfile
-        .entries
-        .into_iter()
-        .filter(|entry| {
-            !entry.name.is_empty() && !entry.version.is_empty() && !is_workspace_entry(entry)
-        })
-        .map(|entry| {
-            let name = resolved_npm_name(entry.resolved).unwrap_or(entry.name);
-            ParsedPackage {
-                ecosystem: PackageEcosystem::Npm,
-                name: name.to_owned(),
-                version: Some(entry.version.to_owned()),
-                source_type: "lockfile",
+    Ok((
+        lockfile
+            .entries
+            .into_iter()
+            .filter(|entry| {
+                !entry.name.is_empty() && !entry.version.is_empty() && !is_workspace_entry(entry)
+            })
+            .map(|entry| {
+                let name = resolved_npm_name(entry.resolved).unwrap_or(entry.name);
+                ParsedPackage {
+                    ecosystem: PackageEcosystem::Npm,
+                    name: name.to_owned(),
+                    version: Some(entry.version.to_owned()),
+                    source_type: "lockfile",
+                }
+            })
+            .collect(),
+        false,
+    ))
+}
+
+fn split_bun_locator(locator: &str) -> Option<(&str, &str)> {
+    let separator = if locator.starts_with('@') {
+        let slash = locator.find('/')?;
+        locator[slash + 1..]
+            .find('@')
+            .map(|index| slash + 1 + index)?
+    } else {
+        locator.find('@')?
+    };
+    let (name, source) = locator.split_at(separator);
+    (!name.is_empty() && !source[1..].is_empty()).then_some((name, &source[1..]))
+}
+
+fn is_local_bun_source(source: &str) -> bool {
+    ["workspace:", "link:", "file:", "portal:"]
+        .iter()
+        .any(|prefix| source.starts_with(prefix))
+}
+
+fn is_npm_version(source: &str) -> bool {
+    source.starts_with(|c: char| c.is_ascii_digit())
+        && source
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".+-".contains(c))
+}
+
+// Bun text locks allow comments and trailing commas; preserve string contents verbatim.
+fn strip_jsonc(contents: &str) -> String {
+    let bytes = contents.as_bytes();
+    let mut output = bytes.to_vec();
+    let mut index = 0;
+    let mut quoted = false;
+    let mut escaped = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                quoted = false;
             }
-        })
-        .collect())
+        } else if byte == b'"' {
+            quoted = true;
+        } else if byte == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'/' {
+            while index < bytes.len() && bytes[index] != b'\n' {
+                output[index] = b' ';
+                index += 1;
+            }
+            continue;
+        } else if byte == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'*' {
+            output[index] = b' ';
+            index += 1;
+            output[index] = b' ';
+            index += 1;
+            while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/') {
+                if bytes[index] != b'\n' {
+                    output[index] = b' ';
+                }
+                index += 1;
+            }
+            if index + 1 < bytes.len() {
+                output[index] = b' ';
+                output[index + 1] = b' ';
+                index += 2;
+            }
+            continue;
+        }
+        index += 1;
+    }
+    quoted = false;
+    escaped = false;
+    for index in 0..output.len() {
+        let byte = output[index];
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                quoted = false;
+            }
+        } else if byte == b'"' {
+            quoted = true;
+        } else if byte == b',' {
+            let mut next = index + 1;
+            while next < output.len() && output[next].is_ascii_whitespace() {
+                next += 1;
+            }
+            if next < output.len() && (output[next] == b'}' || output[next] == b']') {
+                output[index] = b' ';
+            }
+        }
+    }
+    String::from_utf8(output).unwrap_or_default()
 }
 
 fn is_workspace_entry(entry: &yarn_lock_parser::Entry<'_>) -> bool {

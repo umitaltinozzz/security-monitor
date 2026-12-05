@@ -1,0 +1,16 @@
+{
+  "lockfileVersion": 1,
+  "workspaces": {
+    "": { "name": "fixture", "dependencies": { "left-pad": "^1.3.0", }, },
+    "apps/web": { "name": "@fixture/web", "version": "1.0.0", },
+  },
+  "packages": {
+    "left-pad": ["left-pad@1.3.0", "", {}, "sha512-test"],
+    "@scope/tool": ["@scope/tool@2.4.1", "", {}, "sha512-test"],
+    "alias": ["alias@npm:real-package@3.1.0", "", {}, "sha512-test"],
+    "@fixture/web": ["@fixture/web@workspace:apps/web"],
+    "local": ["local@file:../local"],
+    "linked": ["linked@link:../linked"], // local link
+    "git-package": ["git-package@github:owner/repo#abc"],
+  },
+}

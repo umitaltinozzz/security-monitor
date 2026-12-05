@@ -46,6 +46,7 @@ pub enum DiagnosticKind {
     InvalidPath,
     SymlinkOutsideRoot,
     MalformedLockfile,
+    UnsupportedLockfileEntry,
     UnsupportedRequirement,
     InvalidPackageIdentifier,
 }

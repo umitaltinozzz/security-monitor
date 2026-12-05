@@ -127,12 +127,20 @@ pub fn scan_repository(root: impl AsRef<Path>) -> Result<Inventory, InventoryErr
             }
         };
         match parse_lockfile(file_format, &contents) {
-            Ok(packages) => add_packages(
-                packages,
-                &relative_text,
-                &mut components,
-                &mut state.diagnostics,
-            ),
+            Ok((packages, needs_review)) => {
+                add_packages(
+                    packages,
+                    &relative_text,
+                    &mut components,
+                    &mut state.diagnostics,
+                );
+                if needs_review {
+                    state.diagnostics.push(Diagnostic {
+                        path: relative_text,
+                        kind: DiagnosticKind::UnsupportedLockfileEntry,
+                    });
+                }
+            }
             Err(_) => state.diagnostics.push(Diagnostic {
                 path: relative_text,
                 kind: DiagnosticKind::MalformedLockfile,

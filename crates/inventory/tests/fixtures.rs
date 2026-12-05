@@ -10,6 +10,7 @@ const FIXTURES: &[&str] = &[
     "yarn-v1",
     "yarn-berry",
     "bun",
+    "bun-text",
     "requirements",
     "poetry",
     "uv",
@@ -29,11 +30,21 @@ fn supported_lockfile_fixtures_match_the_expected_package_url_lists() {
     for fixture in FIXTURES {
         let root = fixtures_root().join(fixture);
         let inventory = scan_repository(&root).expect("fixture root is a directory");
-        assert!(
-            inventory.complete,
-            "{fixture} should be fully parsed: {:?}",
-            inventory.diagnostics
-        );
+        if *fixture == "bun-text" {
+            assert!(!inventory.complete);
+            assert!(
+                inventory
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.kind == DiagnosticKind::UnsupportedLockfileEntry)
+            );
+        } else {
+            assert!(
+                inventory.complete,
+                "{fixture} should be fully parsed: {:?}",
+                inventory.diagnostics
+            );
+        }
         let expected: Vec<String> = serde_json::from_slice(
             &fs::read(root.join("expected.json")).expect("expected list exists"),
         )
@@ -92,6 +103,24 @@ fn malformed_lockfiles_make_inventory_incomplete_without_echoing_contents() {
         DiagnosticKind::MalformedLockfile
     );
     assert!(!format!("{:?}", inventory.diagnostics).contains("password"));
+    fs::remove_dir_all(root).expect("remove temporary fixture");
+}
+
+#[test]
+fn bun_unknown_source_keeps_known_packages_and_requires_review() {
+    let root = temporary_directory("bun-unknown");
+    fs::write(root.join("bun.lock"), r#"{"lockfileVersion":1,"packages":{"known":["known@1.2.3"],"unknown":["unknown@github:owner/repo#abc"]}}"#)
+        .expect("write Bun lockfile");
+    let inventory = scan_repository(&root).expect("temporary root is a directory");
+    assert!(!inventory.complete);
+    assert_eq!(inventory.components.len(), 1);
+    assert_eq!(inventory.components[0].purl, "pkg:npm/known@1.2.3");
+    assert!(
+        inventory
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.kind == DiagnosticKind::UnsupportedLockfileEntry)
+    );
     fs::remove_dir_all(root).expect("remove temporary fixture");
 }
 
