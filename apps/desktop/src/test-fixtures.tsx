@@ -78,6 +78,8 @@ export function workspaceContext(
     setContext: () => undefined,
     focusFindingId: null,
     setFocusFindingId: () => undefined,
+    focusServerId: null,
+    setFocusServerId: () => undefined,
     updateFinding: () => undefined,
     onCompleteOnboarding: () => undefined,
     ...overrides,

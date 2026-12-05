@@ -67,6 +67,12 @@ export function Settings() {
     { engine: string; status: string; version: string | null }[]
   >([]);
   const [busyEngine, setBusyEngine] = useState<string | null>(null);
+  const [detecting, setDetecting] = useState(false);
+  const [scanIntervalDraft, setScanIntervalDraft] = useState(String(settings.scan_interval_hours));
+  useEffect(
+    () => setScanIntervalDraft(String(settings.scan_interval_hours)),
+    [settings.scan_interval_hours],
+  );
   const [updatingAdvisories, setUpdatingAdvisories] = useState(false);
   const [update, setUpdate] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -143,10 +149,13 @@ export function Settings() {
     }
   }
   async function detect() {
+    setDetecting(true);
     try {
       setScanners(await api.scanners());
     } catch (error) {
       setNotice({ kind: "error", message: safeError(error, t) });
+    } finally {
+      setDetecting(false);
     }
   }
   async function install(engine: string) {
@@ -344,13 +353,18 @@ export function Settings() {
                     type="number"
                     min={1}
                     max={168}
-                    value={settings.scan_interval_hours}
-                    onChange={(event) =>
-                      void saveSettings({
-                        ...settings,
-                        scan_interval_hours: Number(event.target.value),
-                      })
-                    }
+                    value={scanIntervalDraft}
+                    onChange={(event) => setScanIntervalDraft(event.target.value)}
+                    onBlur={() => {
+                      const hours = Number(scanIntervalDraft);
+                      if (Number.isInteger(hours) && hours >= 1 && hours <= 168) {
+                        if (hours !== settings.scan_interval_hours)
+                          void saveSettings({ ...settings, scan_interval_hours: hours });
+                      } else {
+                        setScanIntervalDraft(String(settings.scan_interval_hours));
+                        setNotice({ kind: "error", message: t("error.invalid_input") });
+                      }
+                    }}
                   />
                   <span>{t("settings.hours")}</span>
                 </span>
@@ -387,8 +401,12 @@ export function Settings() {
             <section className="panel settings-panel">
               <div className="settings-card-head row">
                 <h3>{t("settings.scanners")}</h3>
-                <button className="button secondary small" onClick={() => void detect()}>
-                  {t("onboarding.scannerCheck")}
+                <button
+                  className="button secondary small"
+                  disabled={detecting}
+                  onClick={() => void detect()}
+                >
+                  {detecting ? t("common.loading") : t("onboarding.scannerCheck")}
                 </button>
               </div>
               {scanners.length === 0 ? (
@@ -412,9 +430,7 @@ export function Settings() {
                             <button
                               className="button secondary small"
                               title={t("actions.install")}
-                              disabled={
-                                !settings.public_downloads_enabled || busyEngine === scanner.engine
-                              }
+                              disabled={!settings.public_downloads_enabled || busyEngine !== null}
                               onClick={() => void install(scanner.engine)}
                             >
                               {busyEngine === scanner.engine

@@ -2,6 +2,7 @@
   "appName": "Security Monitor",
   "languageName": "Türkçe",
   "languageToggleLabel": "EN, dili İngilizce olarak değiştir",
+  "languageToggleShort": "EN",
   "skipToContent": "Ana içeriğe geç",
   "navigationLabel": "Ana gezinme",
   "actions": {
@@ -150,6 +151,7 @@
     "discoveryTitle": "Bir klasörün altındaki projeleri bul",
     "discoveryBody": "Adaylar incelemeniz için listelenir. Hiçbir proje otomatik eklenmez.",
     "scanCancelled": "Tarama iptal edildi",
+    "scanCancelUnavailable": "Tarama iptal edilemedi. Güncel durumunu kontrol edin.",
     "scanTimedOut": "Tarama 10 dakika içinde tamamlanmadı ve durduruldu.",
     "inventory": "Bağımlılıklar ve envanter",
     "scanHistory": "Tarama geçmişi",
@@ -830,6 +832,7 @@
     "ai_context_too_large": "İstek, yapılandırılmış model bağlam penceresinden büyük.",
     "ai_code_not_allowed": "Bu görev katmanında kaynak kodu kapalı.",
     "ai_request_failed": "AI isteği başarısız oldu. Sağlayıcı erişimini ve yapılandırmayı inceleyin.",
+    "ai_tool_calling_unsupported": "Seçilen model etkin AI araçlarını desteklemiyor.",
     "public_downloads_disabled": "Bu isteği yapmadan önce Ayarlar'da herkese açık indirmeleri etkinleştirin.",
     "updater_not_configured": "Bu derleme için imzalı güncellemeler yapılandırılmadı.",
     "update_destination_rejected": "Güncelleme hedefi onaylı değil.",

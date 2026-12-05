@@ -30,11 +30,33 @@ export function Projects() {
   >([]);
   const [selectedCandidates, setSelectedCandidates] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [startingScanIds, setStartingScanIds] = useState<Record<string, boolean>>({});
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [fullScanPromptProjectId, setFullScanPromptProjectId] = useState<string | null>(null);
   const [fullScanScanners, setFullScanScanners] = useState<ScannerAvailability[]>([]);
   const [installingScanners, setInstallingScanners] = useState(false);
 
+  async function scanProject(project: Project, profile: "quick" | "full") {
+    setStartingScanIds((current) => ({ ...current, [project.id]: true }));
+    try {
+      await startScan(project, profile);
+    } finally {
+      setStartingScanIds((current) => ({ ...current, [project.id]: false }));
+    }
+  }
+
+  async function cancelProject(projectId: string) {
+    setCancellingId(projectId);
+    try {
+      await cancelScan(projectId);
+    } finally {
+      setCancellingId(null);
+    }
+  }
+
   async function requestFullScan(project: Project) {
+    setStartingScanIds((current) => ({ ...current, [project.id]: true }));
     try {
       const detected = await api.scanners();
       const missingRequired = detected.some(
@@ -49,9 +71,11 @@ export function Projects() {
       }
     } catch {
       // Fall back to starting the scan directly if scanner detection is unavailable.
+    } finally {
+      setStartingScanIds((current) => ({ ...current, [project.id]: false }));
     }
     setFullScanPromptProjectId(null);
-    await startScan(project, "full");
+    await scanProject(project, "full");
   }
 
   async function installMissingAndRunFullScan(project: Project) {
@@ -71,7 +95,7 @@ export function Projects() {
         await api.installScanner(engine, true);
       }
       setFullScanPromptProjectId(null);
-      await startScan(project, "full");
+      await scanProject(project, "full");
     } catch (error) {
       setNotice({ kind: "error", message: safeError(error, t) });
     } finally {
@@ -81,10 +105,15 @@ export function Projects() {
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!path.trim()) return;
-    const project = await addProject(path.trim());
-    if (project) {
-      setPath("");
-      if (scanAfterAdd) await startScan(project, "quick");
+    setAdding(true);
+    try {
+      const project = await addProject(path.trim());
+      if (project) {
+        setPath("");
+        if (scanAfterAdd) await scanProject(project, "quick");
+      }
+    } finally {
+      setAdding(false);
     }
   }
   async function discover(event: FormEvent) {
@@ -133,8 +162,8 @@ export function Projects() {
                 aria-describedby="path-help"
               />
             </label>
-            <button className="button primary" type="submit">
-              {t("actions.addProject")}
+            <button className="button primary" type="submit" disabled={adding}>
+              {adding ? t("common.loading") : t("actions.addProject")}
             </button>
           </div>
           <p id="path-help" className="field-hint">
@@ -280,7 +309,7 @@ export function Projects() {
                               onClick={() => {
                                 setPage("findings");
                                 setFocusFindingId(finding.id);
-                                setContext(project.name);
+                                setContext({ label: project.name, projectId: project.id });
                               }}
                             >
                               {data.advisories.find(
@@ -398,7 +427,7 @@ export function Projects() {
                         disabled={installingScanners}
                         onClick={() => {
                           setFullScanPromptProjectId(null);
-                          void startScan(project, "full");
+                          void scanProject(project, "full");
                         }}
                       >
                         {t("projects.fullScanRunAnyway")}
@@ -415,19 +444,25 @@ export function Projects() {
                 )}
                 <div className="button-row">
                   {activeScanIds[project.id] ? (
-                    <button className="button quiet" onClick={() => void cancelScan(project.id)}>
-                      {t("actions.cancel")}
+                    <button
+                      className="button quiet"
+                      disabled={cancellingId === project.id}
+                      onClick={() => void cancelProject(project.id)}
+                    >
+                      {cancellingId === project.id ? t("common.loading") : t("actions.cancel")}
                     </button>
                   ) : (
                     <>
                       <button
                         className="button primary"
-                        onClick={() => void startScan(project, "quick")}
+                        disabled={Boolean(startingScanIds[project.id])}
+                        onClick={() => void scanProject(project, "quick")}
                       >
-                        {t("actions.scanQuick")}
+                        {startingScanIds[project.id] ? t("common.loading") : t("actions.scanQuick")}
                       </button>
                       <button
                         className="button secondary"
+                        disabled={Boolean(startingScanIds[project.id])}
                         onClick={() => void requestFullScan(project)}
                       >
                         {t("actions.scanFull")}
